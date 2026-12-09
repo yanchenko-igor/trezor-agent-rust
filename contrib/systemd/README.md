@@ -36,6 +36,25 @@ Point SSH at the agent socket (add to your shell rc):
 export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/trezor-agent/S.ssh"
 ```
 
+## GPG consumers need GNUPGHOME
+
+The GPG agent serves the keyring in `~/.gnupg/trezor`. Programs that use GPG
+(gopass, git commit signing, etc.) must point `GNUPGHOME` at that directory,
+otherwise they look in the default `~/.gnupg` (which has no secret keys) and
+fail with `No secret key`:
+
+```sh
+export GNUPGHOME="$HOME/.gnupg/trezor"
+```
+
+The agent itself finds its socket via `gpgconf --list-dirs agent-socket`, so
+`gpg` connects automatically once `GNUPGHOME` is set. If you only want gopass
+to use the trezor keyring, use an alias instead of a global export:
+
+```sh
+alias gopass='GNUPGHOME=$HOME/.gnupg/trezor gopass'
+```
+
 ## Device access
 
 The Trezor is a single USB device. The agents open it per operation and release
