@@ -24,7 +24,7 @@ These files/paths are the source-of-truth integration contract (restored from ba
 
 ### 3.1 SSH agent (user systemd)
 - Service: `~/.config/systemd/user/trezor-ssh-agent.service`
-  - `ExecStart=/usr/bin/trezor-agent --foreground --sock-path %t/trezor-agent/S.ssh /home/igor/.ssh/venomous.pub`
+  - `ExecStart=/usr/bin/trezor-agent --foreground --sock-path %t/trezor-agent/S.ssh %h/.ssh/trezor.pub`
   - `Requires=trezor-ssh-agent.socket`, `Restart=always`
   - `Environment="DISPLAY=:0"`, `PATH=/bin:/usr/bin:/usr/local/bin:%h/.local/bin`
 - Socket: `~/.config/systemd/user/trezor-ssh-agent.socket`
@@ -42,21 +42,21 @@ These files/paths are the source-of-truth integration contract (restored from ba
 
 ### 3.3 GPG/trezor home
 - `~/.gnupg/trezor/gpg.conf`:
-  - `agent-program "/home/igor/.gnupg/trezor/run-agent.sh"`
+  - `agent-program "%h/.gnupg/trezor/run-agent.sh"`
   - `personal-digest-preferences SHA512`
-  - `default-key 75B62C946B0A771726E50812E77ACC4B5CF557E8`
-- `~/.gnupg/trezor/run-agent.sh` exports `GNUPGHOME=/home/igor/.gnupg/trezor` and execs `/usr/bin/trezor-gpg-agent -vv $*`
+  - `default-key <FINGERPRINT>`
+- `~/.gnupg/trezor/run-agent.sh` exports `GNUPGHOME=%h/.gnupg/trezor` and execs `/usr/bin/trezor-gpg-agent -vv $*`
 - `~/.gnupg/trezor/env` exports `GNUPGHOME` for shell use.
 - Trezor GPG home contains public state (`pubring.kbx`, `trustdb.gpg`, `crls.d/`, `gpg.conf`) and **no private key material** (hardware-backed). The default key / subkeys are Trezor-resident.
-- The keyring holds **10 Trezor-derived keys** (5 primary + 5 subkeys), all curve **nist256p1**. Non-Trezor keys (Mozilla, GitHub) may also be present and MUST be ignored gracefully (lookup failure, no crash).
+- The keyring holds **10 Trezor-derived keys** (5 primary + 5 subkeys), all curve **nist256p1**. Non-Trezor keys (e.g. third-party keys) may also be present and MUST be ignored gracefully (lookup failure, no crash).
 
 ### 3.4 SSH public identity file
-- `~/.ssh/venomous.pub` contains 5 `ssh-ed25519` public keys with identity comments in the `romanz/trezor-agent` form:
-  - `<ssh://igor.yanchenko@cybertec.at|ed25519>`
-  - `<ssh://git@ig0r.org|ed25519>`
+- `~/.ssh/trezor.pub` contains 5 `ssh-ed25519` public keys with identity comments in the `romanz/trezor-agent` form:
+  - `<ssh://user@host.example|ed25519>`
+  - `<ssh://git@host.example|ed25519>`
   - `<ssh://general|ed25519>`
   - `<ssh://git@github.com|ed25519>`
-  - `<ssh://igor@ig0r.org|ed25519>`
+  - `<ssh://user@host.example|ed25519>`
   The agent must derive/serve the **exact same** public keys and signatures. Derivation is **SLIP-0013** (not BIP32), curve `ed25519`. This has been verified to match all 5 keys byte-for-byte (§13, §14).
 
 ## 4. Deliverables (binaries / CLI)
@@ -73,7 +73,7 @@ Must accept at least:
 - `-v/-vv/-vvv` (verbosity)
 - `--foreground` (run in foreground; do not daemonize)
 - `--sock-path <PATH>` (listen on unix socket path)
-- positional `[PUBKEY_FILE ...]` (one or more public key files, e.g. `~/.ssh/venomous.pub`)
+- positional `[PUBKEY_FILE ...]` (one or more public key files, e.g. `~/.ssh/trezor.pub`)
 
 Behavior:
 - Parse identity pubkey files in `trezor-agent` format (OpenSSH pubkey line + comment carrying `<ssh://...|curve>`).
@@ -92,7 +92,7 @@ Must accept at least:
 Behavior:
 - Act as a gpg-agent compatible agent for the trezor GPG home (public keys already present in `pubring.kbx`/`trustdb.gpg`).
 - **Discover keys by exporting ALL public keys from `GNUPGHOME`** (`gpg --export`), not from a fixed list or a pubkey file. This is how the original finds the keygrips.
-- Support the operations required by `gpg`/`git` signing with the configured default key (`75B62C946B0A771726E50812E77ACC4B5CF557E8`) and its subkeys as present in the restored keyring.
+- Support the operations required by `gpg`/`git` signing with the configured default key and its subkeys as present in the restored keyring.
 - Serve over the gpg-agent unix socket. Bind the socket path itself unless `_assuan_connection_fd` is set (see §7).
 
 ## 5. Functional requirements
@@ -137,7 +137,7 @@ Behavior:
 All of the following was verified against the real device; see §13 for the precise algorithm and §14 for evidence.
 
 - **SLIP-0013**, not BIP32. Curve `ed25519` for SSH, `nist256p1` for GPG signing, `nist256p1` ECDH for GPG decryption.
-- SSH identity string: the text inside `<...|curve>` from the `.pub` comment, e.g. `ssh://ig0r.org` style `ssh://<user@host>`. Re-serialized as ASCII via `unidecode` before hashing.
+- SSH identity string: the text inside `<...|curve>` from the `.pub` comment, e.g. `ssh://<user@host>`. Re-serialized as ASCII via `unidecode` before hashing.
 - GPG identity string: `gpg://<user_id>` where `<user_id>` is an OpenPGP UID of the key. **The agent MUST iterate all UIDs of a key until the derived public key's keygrip matches the stored keygrip.** Never assume the first UID is the source (one local key was created from its second UID and has since been reordered by gpg).
 - GPG key creation timestamp: the `created` field of the OpenPGP key packet is hashed into the fingerprint and keygrip, so it is part of the key identity. Recreating an existing key requires the original timestamp (`trezor-gpg-agent init --time <epoch>`). The serving agents read `created` from the exported packet, so serving is unaffected.
 - ed25519 SSH signing: device `SignIdentity` returns 65 bytes `\x00 ‖ 64-byte sig`; strip the leading byte.
@@ -213,9 +213,9 @@ listeners.)
 ## 9. Acceptance criteria (definition of done)
 
 1. **Build/install:** produces `trezor-agent` and `trezor-gpg-agent` binaries runnable on Arch Linux (x86_64) and installable to `/usr/bin/`.
-2. **SSH identities match:** for each entry in `~/.ssh/venomous.pub`, the agent reports the identical public key and can produce a valid signature that verifies against that public key (device present). *Already proven achievable — see §14.*
+2. **SSH identities match:** for each entry in `~/.ssh/trezor.pub`, the agent reports the identical public key and can produce a valid signature that verifies against that public key (device present). *Already proven achievable — see §14.*
 3. **SSH agent works:** with the restored `trezor-ssh-agent.socket/service` (or equivalent manual run), `SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/trezor-agent/S.ssh ssh-add -L` lists the 5 keys; `ssh -T git@github.com` (or equivalent) authenticates using the device.
-4. **GPG agent works:** with the restored `trezor-gpg-agent.socket/service` and `GNUPGHOME=~/.gnupg/trezor`, `gpg --list-keys` shows the existing key, and `echo test | gpg --clearsign` (default key `75B62C946B0A771726E50812E77ACC4B5CF557E8`) produces a valid signature after device confirmation.
+4. **GPG agent works:** with the restored `trezor-gpg-agent.socket/service` and `GNUPGHOME=~/.gnupg/trezor`, `gpg --list-keys` shows the existing key, and `echo test | gpg --clearsign` (default key) produces a valid signature after device confirmation.
 5. **No key material on disk:** no new private key files created; existing `pubring.kbx`/`trustdb.gpg` remain usable.
 6. **Systemd units unchanged:** restored unit files start/stop/enable cleanly with the new binaries.
 7. **No regressions in permissions/logging:** sockets created with `0600`; no secrets in logs.
@@ -244,7 +244,7 @@ Remaining:
 
 - Restored units: `~/.config/systemd/user/trezor-ssh-agent.{service,socket}`, `~/.config/systemd/user/trezor-gpg-agent.{service,socket}`
 - Restored GPG home: `~/.gnupg/trezor/`
-- Restored SSH pubkeys: `~/.ssh/venomous.pub`
+- Restored SSH pubkeys: `~/.ssh/trezor.pub`
 - Original upstream: https://github.com/romanz/trezor-agent (Python, reference behavior to match; vendored `libagent/`)
 
 ## 13. Verified derivation & protocol details (authoritative)
@@ -263,8 +263,8 @@ Identity strings are transliterated with `unidecode` to ASCII before hashing. Al
 
 Example paths (device-confirmed):
 ```
-ssh://igor.yanchenko@cybertec.at  -> 8000000d d2992153 9a93deac c0b596e0 86e1463f
-gpg://Igor                        -> 8000000d bde33aba cf4a28b9 f01d81d6 87febff5
+ssh://user@host.example            -> 8000000d a3dfecc3 992ffcb4 8a425ab5 d6fe8318
+gpg://User Name <user@example.com> -> 8000000d a6a082d3 f7397d24 90b8bf24 d28fa0ab
 ```
 
 ### 13.2 SSH identity parsing
@@ -291,8 +291,8 @@ gpg://Igor                        -> 8000000d bde33aba cf4a28b9 f01d81d6 87febff
 
 ## 14. Verification evidence (performed against this machine's device)
 
-- Device: Trezor Model T, label "Venomous", firmware 2.13.1, passphrase protection ON, `Capability.PassphraseEntry` present, passphrase entered on device.
-- SSH: all 5 pubkeys derived via `get_public_node(SLIP-0013 path)` match `~/.ssh/venomous.pub` byte-for-byte; ed25519 signatures verify with `nacl`.
+- Device: Trezor Model T, firmware 2.13.1, passphrase protection ON, `Capability.PassphraseEntry` present, passphrase entered on device.
+- SSH: all 5 pubkeys derived via `get_public_node(SLIP-0013 path)` match the configured pubkey file byte-for-byte; ed25519 signatures verify with `nacl`.
 - GPG: all 10 keys (5 primary + 5 subkeys) derive to the stored keygrips/key_ids using iterate-all-UIDs; nist256p1 ECDSA signatures verify for all 4 primary identities.
 - GPG curve confirmation: algo 19 (ECDSA) for signing, algo 18 (ECDH) for encryption; all nist256p1.
 - Tooling used: Python 3.14 venv at `/tmp/opencode/trezor-venv` with `trezorlib 0.20.2`, plus the vendored `libagent` from `romanz/trezor-agent` (`6dd25ea`).
