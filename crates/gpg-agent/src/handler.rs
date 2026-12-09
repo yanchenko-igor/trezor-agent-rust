@@ -23,6 +23,21 @@ pub trait GpgDevice {
     ) -> io::Result<([u8; 32], [u8; 32])>;
     /// ECDH with a peer public key.
     fn ecdh(&self, identity: &Identity, peer: &[u8], curve: &str) -> io::Result<Vec<u8>>;
+    /// Resolve the matching identity and perform ECDH in one device session.
+    ///
+    /// `candidates` are the UIDs to try; the first whose derived key matches
+    /// `keygrip`/`key_id` is used. Returns the matched identity and session key.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_and_ecdh(
+        &self,
+        candidates: &[Identity],
+        keygrip: &[u8; 20],
+        key_id: &[u8; 8],
+        created: u32,
+        ecdh: bool,
+        peer: &[u8],
+        curve: &str,
+    ) -> io::Result<(Identity, Vec<u8>)>;
 }
 
 /// Maps keygrips to identities by deriving from the device.
@@ -32,8 +47,6 @@ pub struct KeyMap {
     /// Cache of resolved keygrip -> identity, shared across clones so each
     /// keygrip is resolved on the device at most once per agent process.
     resolved: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<[u8; 20], Identity>>>,
-    /// Optional path to persist the resolution cache across restarts.
-    cache_path: Option<std::path::PathBuf>,
 }
 
 impl KeyMap {
@@ -41,49 +54,7 @@ impl KeyMap {
         KeyMap {
             blocks,
             resolved: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            cache_path: None,
         }
-    }
-
-    /// Load a persisted resolution cache from `path` (if it exists) and save
-    /// future resolutions there. The cache maps keygrip hex -> user ID.
-    pub fn with_cache(mut self, path: std::path::PathBuf) -> Self {
-        if let Ok(contents) = std::fs::read_to_string(&path) {
-            if let Ok(mut cache) = self.resolved.lock() {
-                for line in contents.lines() {
-                    if let Some((grip_hex, uid)) = line.split_once(' ') {
-                        if let Ok(bytes) = hex::decode(grip_hex) {
-                            if bytes.len() == 20 {
-                                let mut grip = [0u8; 20];
-                                grip.copy_from_slice(&bytes);
-                                cache.insert(grip, Identity::gpg(uid));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.cache_path = Some(path);
-        self
-    }
-
-    /// Persist the current resolution cache to disk (best effort).
-    fn save_cache(&self) {
-        let Some(path) = &self.cache_path else {
-            return;
-        };
-        let Ok(cache) = self.resolved.lock() else {
-            return;
-        };
-        let mut out = String::new();
-        for (grip, identity) in cache.iter() {
-            out.push_str(&hex::encode(grip));
-            out.push(' ');
-            // Store the user ID (host), not the full `gpg://...` string.
-            out.push_str(&identity.host);
-            out.push('\n');
-        }
-        let _ = std::fs::write(path, out);
     }
 
     /// All keygrips in the keyring (for `HAVEKEY --list=`).
@@ -98,6 +69,30 @@ impl KeyMap {
 
     /// Resolve a keygrip to an identity by iterating the key's UIDs and
     /// deriving until the keygrip **and key ID** match.
+    /// Return a cached resolution, or the single UID of a single-UID key
+    /// (which is unambiguous and needs no device call).
+    pub fn resolve_cached(&self, keygrip: &[u8; 20]) -> Option<Identity> {
+        if let Ok(cache) = self.resolved.lock() {
+            if let Some(identity) = cache.get(keygrip) {
+                return Some(identity.clone());
+            }
+        }
+        let block = self.blocks.iter().find(|b| &b.key.keygrip == keygrip)?;
+        if block.user_ids.len() == 1 {
+            let identity = Identity::gpg(&block.user_ids[0].value);
+            self.cache(keygrip, identity.clone());
+            return Some(identity);
+        }
+        None
+    }
+
+    /// Store a resolved identity in the in-memory cache.
+    pub fn cache(&self, keygrip: &[u8; 20], identity: Identity) {
+        if let Ok(mut cache) = self.resolved.lock() {
+            cache.insert(*keygrip, identity);
+        }
+    }
+
     pub fn resolve<D: GpgDevice>(&self, device: &D, keygrip: &[u8; 20]) -> Option<Identity> {
         // Return a cached resolution if we have one (avoids a device open).
         if let Ok(cache) = self.resolved.lock() {
@@ -116,7 +111,6 @@ impl KeyMap {
             if let Ok(mut cache) = self.resolved.lock() {
                 cache.insert(*keygrip, identity.clone());
             }
-            self.save_cache();
             return Some(identity);
         }
 
@@ -142,7 +136,6 @@ impl KeyMap {
                     if let Ok(mut cache) = self.resolved.lock() {
                         cache.insert(*keygrip, identity.clone());
                     }
-                    self.save_cache();
                     return Some(identity);
                 }
             }
@@ -308,12 +301,41 @@ impl<D: GpgDevice> Handler<D> {
             Some(p) => p,
             None => return vec![assuan::err(1, "Invalid ciphertext")],
         };
-        let identity = match self.keymap.resolve(&self.device, &grip) {
-            Some(i) => i,
+
+        // Fast path: cached or single-UID resolution needs no device call.
+        if let Some(identity) = self.keymap.resolve_cached(&grip) {
+            return match self.device.ecdh(&identity, &peer, "nist256p1") {
+                Ok(point) => {
+                    let mut line = b"D ".to_vec();
+                    line.extend_from_slice(&assuan::value_point(&point));
+                    vec![line, assuan::ok()]
+                }
+                Err(e) => vec![assuan::err(1, &format!("ecdh failed: {e}"))],
+            };
+        }
+
+        // Multi-UID key: resolve and ECDH in one device session.
+        let block = match self.keymap.find(&grip) {
+            Some(b) => b,
             None => return vec![assuan::err(67108881, "No secret key <GPG Agent>")],
         };
-        match self.device.ecdh(&identity, &peer, "nist256p1") {
-            Ok(point) => {
+        let candidates: Vec<Identity> = block
+            .user_ids
+            .iter()
+            .map(|u| Identity::gpg(&u.value))
+            .collect();
+        let ecdh = block.key.algo == ECDH_ALGO_ID;
+        match self.device.resolve_and_ecdh(
+            &candidates,
+            &grip,
+            &block.key.key_id,
+            block.key.created,
+            ecdh,
+            &peer,
+            "nist256p1",
+        ) {
+            Ok((identity, point)) => {
+                self.keymap.cache(&grip, identity);
                 let mut line = b"D ".to_vec();
                 line.extend_from_slice(&assuan::value_point(&point));
                 vec![line, assuan::ok()]
@@ -422,6 +444,19 @@ mod tests {
         fn ecdh(&self, _i: &Identity, _p: &[u8], _c: &str) -> io::Result<Vec<u8>> {
             Ok(vec![0x04; 65])
         }
+        #[allow(clippy::too_many_arguments)]
+        fn resolve_and_ecdh(
+            &self,
+            _c: &[Identity],
+            _g: &[u8; 20],
+            _k: &[u8; 8],
+            _cr: u32,
+            _e: bool,
+            _p: &[u8],
+            _cu: &str,
+        ) -> io::Result<(Identity, Vec<u8>)> {
+            Err(io::Error::other("no device"))
+        }
     }
 
     fn empty_keymap() -> KeyMap {
@@ -475,6 +510,19 @@ mod tests {
             fn ecdh(&self, _i: &Identity, _p: &[u8], _c: &str) -> io::Result<Vec<u8>> {
                 Ok(vec![0x04; 65])
             }
+            #[allow(clippy::too_many_arguments)]
+            fn resolve_and_ecdh(
+                &self,
+                _c: &[Identity],
+                _g: &[u8; 20],
+                _k: &[u8; 8],
+                _cr: u32,
+                _e: bool,
+                _p: &[u8],
+                _cu: &str,
+            ) -> io::Result<(Identity, Vec<u8>)> {
+                Err(io::Error::other("no device"))
+            }
         }
 
         let calls = Arc::new(AtomicUsize::new(0));
@@ -518,85 +566,6 @@ mod tests {
             0,
             "second resolve must be cached"
         );
-    }
-
-    #[test]
-    fn cache_persists_and_reloads() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        struct CountingDevice {
-            calls: Arc<AtomicUsize>,
-        }
-        impl GpgDevice for CountingDevice {
-            fn public_key(&self, _path: &[u32], _curve: &str) -> io::Result<Vec<u8>> {
-                self.calls.fetch_add(1, Ordering::SeqCst);
-                Ok(hex::decode(
-                    "036B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296",
-                )
-                .unwrap())
-            }
-            fn sign_digest(
-                &self,
-                _i: &Identity,
-                _d: &[u8],
-                _c: &str,
-            ) -> io::Result<([u8; 32], [u8; 32])> {
-                Ok(([0x11; 32], [0x22; 32]))
-            }
-            fn ecdh(&self, _i: &Identity, _p: &[u8], _c: &str) -> io::Result<Vec<u8>> {
-                Ok(vec![0x04; 65])
-            }
-        }
-
-        let point = hex::decode(
-            "046B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296\
-             4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5",
-        )
-        .unwrap();
-        let pk = trezor_core::gpg::encode::PublicKey::nist256_signing(0, point);
-        let grip = pk.keygrip();
-        let block = KeyBlock {
-            key: KeyPacket {
-                is_primary: true,
-                created: 0,
-                algo: 19,
-                curve_oid: OID_NIST256P1.to_vec(),
-                keygrip: grip,
-                key_id: pk.key_id(),
-            },
-            user_ids: vec![UserId {
-                value: "Test <test@example.com>".to_string(),
-            }],
-        };
-
-        let cache_path =
-            std::env::temp_dir().join(format!("trezor-agent-cache-test-{}", std::process::id()));
-        let _ = std::fs::remove_file(&cache_path);
-
-        // First keymap resolves and writes the cache.
-        let calls = Arc::new(AtomicUsize::new(0));
-        let device = CountingDevice {
-            calls: calls.clone(),
-        };
-        let km1 = KeyMap::new(vec![block.clone()]).with_cache(cache_path.clone());
-        assert!(km1.resolve(&device, &grip).is_some());
-        assert!(cache_path.exists(), "cache file must be written");
-
-        // A fresh keymap loads the cache: resolve must not touch the device.
-        let calls2 = Arc::new(AtomicUsize::new(0));
-        let device2 = CountingDevice {
-            calls: calls2.clone(),
-        };
-        let km2 = KeyMap::new(vec![block]).with_cache(cache_path.clone());
-        assert!(km2.resolve(&device2, &grip).is_some());
-        assert_eq!(
-            calls2.load(Ordering::SeqCst),
-            0,
-            "reloaded cache must avoid the device"
-        );
-
-        let _ = std::fs::remove_file(&cache_path);
     }
 
     #[test]

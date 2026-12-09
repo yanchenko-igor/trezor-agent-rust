@@ -136,6 +136,63 @@ impl Device {
         let result = handle_interaction(resp)?;
         Ok(result.session_key().to_vec())
     }
+
+    /// Resolve which candidate identity matches `keygrip`/`key_id` and perform
+    /// ECDH, all in a single device session (one USB open, one passphrase
+    /// prompt). Returns the matched identity and the session key.
+    ///
+    /// `candidates` are the UIDs to try; `created` is the key's creation time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_and_ecdh(
+        &self,
+        candidates: &[Identity],
+        keygrip: &[u8; 20],
+        key_id: &[u8; 8],
+        created: u32,
+        ecdh: bool,
+        peer_public_key: &[u8],
+        curve: &str,
+    ) -> Result<(Identity, Vec<u8>), DeviceError> {
+        let _guard = self.lock.lock().expect("device mutex poisoned");
+        let mut trezor = open()?;
+
+        for identity in candidates {
+            let bytes = identity.to_bytes().map_err(|_| DeviceError::NoPublicKey)?;
+            let path = crate::slip13::DerivationPath::for_identity(&bytes, ecdh)
+                .map_err(|_| DeviceError::NoPublicKey)?;
+
+            // Derive the public key for this candidate.
+            let mut req = GetPublicKey::new();
+            req.address_n = path.as_slice().to_vec();
+            req.set_ecdsa_curve_name(curve.to_string());
+            req.set_show_display(false);
+            let resp = trezor.call(req, Box::new(|_, m: PublicKey| Ok(m)))?;
+            let msg = handle_interaction(resp)?;
+            let node = msg.node.into_option().ok_or(DeviceError::NoPublicKey)?;
+            let raw = node.public_key.ok_or(DeviceError::NoPublicKey)?;
+
+            // Check whether this candidate matches the keygrip and key ID.
+            if let Some(point) = decompress_nist256(&raw) {
+                let derived = if ecdh {
+                    crate::gpg::encode::PublicKey::nist256_ecdh(created, point)
+                } else {
+                    crate::gpg::encode::PublicKey::nist256_signing(created, point)
+                };
+                if derived.keygrip() == *keygrip && derived.key_id() == *key_id {
+                    // Match: perform ECDH in the same session.
+                    let proto = identity_to_proto(identity);
+                    let resp = trezor.get_ecdh_session_key(
+                        proto,
+                        peer_public_key.to_vec(),
+                        curve.to_string(),
+                    )?;
+                    let result = handle_interaction(resp)?;
+                    return Ok((identity.clone(), result.session_key().to_vec()));
+                }
+            }
+        }
+        Err(DeviceError::NoPublicKey)
+    }
 }
 
 /// Open the device and initialize a session.
@@ -168,4 +225,21 @@ fn identity_to_proto(identity: &Identity) -> IdentityType {
     }
     proto.set_index(0);
     proto
+}
+
+/// Decompress a 33-byte SEC1 compressed nist256p1 point to 65 bytes.
+fn decompress_nist256(pubkey: &[u8]) -> Option<Vec<u8>> {
+    use p256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
+    use p256::{EncodedPoint, PublicKey};
+
+    if pubkey.len() != 33 {
+        return None;
+    }
+    let encoded = EncodedPoint::from_bytes(pubkey).ok()?;
+    let pk = PublicKey::from_encoded_point(&encoded);
+    if pk.is_some().into() {
+        Some(pk.unwrap().to_encoded_point(false).as_bytes().to_vec())
+    } else {
+        None
+    }
 }

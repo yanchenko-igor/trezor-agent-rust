@@ -99,6 +99,22 @@ impl GpgDevice for DeviceGpg {
             .get_ecdh_session_key(identity, peer, curve)
             .map_err(|e| io::Error::other(e.to_string()))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_and_ecdh(
+        &self,
+        candidates: &[Identity],
+        keygrip: &[u8; 20],
+        key_id: &[u8; 8],
+        created: u32,
+        ecdh: bool,
+        peer: &[u8],
+        curve: &str,
+    ) -> io::Result<(Identity, Vec<u8>)> {
+        self.device
+            .resolve_and_ecdh(candidates, keygrip, key_id, created, ecdh, peer, curve)
+            .map_err(|e| io::Error::other(e.to_string()))
+    }
 }
 
 fn export_keys(homedir: &str) -> io::Result<Vec<u8>> {
@@ -469,8 +485,7 @@ fn run_agent(args: Args) -> io::Result<()> {
     // passphrase prompt before any operation. The device is opened lazily on
     // the first sign/decrypt, matching the Python agent.
     let device = Arc::new(Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?);
-    let cache_path = Path::new(&homedir).join("trezor-agent-cache");
-    let keymap = KeyMap::new(blocks).with_cache(cache_path);
+    let keymap = KeyMap::new(blocks);
 
     let sock_path = match args.sock_path {
         Some(p) => trezor_core::path::expand_home(&p),

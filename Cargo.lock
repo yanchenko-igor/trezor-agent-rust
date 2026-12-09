@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "trezor-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "trezor-gpg-agent"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "clap",
  "env_logger",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "trezor-ssh-agent"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "clap",
  "env_logger",
