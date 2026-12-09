@@ -373,7 +373,9 @@ fn write_agent_script(homedir: &str) -> io::Result<()> {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "/usr/bin/trezor-gpg-agent".to_string());
     let path_env = std::env::var("PATH").unwrap_or_default();
-    let contents = format!("#!/bin/sh\nexport PATH=\"{path_env}\"\n\"{agent}\" -vv $*\n");
+    let contents = format!(
+        "#!/bin/sh\nexport PATH=\"{path_env}\"\nexport GNUPGHOME=\"{homedir}\"\n\"{agent}\" -vv $*\n"
+    );
     std::fs::write(&path, contents)?;
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     Ok(())
@@ -450,7 +452,12 @@ fn run_agent(args: Args) -> io::Result<()> {
     let homedir = args
         .homedir
         .or_else(|| std::env::var("GNUPGHOME").ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "GNUPGHOME not set"))?;
+        .unwrap_or_else(|| {
+            // Match the Python agent: default to ~/.gnupg/trezor when
+            // GNUPGHOME is unset (e.g. when invoked via run-agent.sh).
+            let home = std::env::var("HOME").unwrap_or_default();
+            format!("{home}/.gnupg/trezor")
+        });
 
     let export = export_keys(&homedir)?;
     let blocks =
