@@ -8,6 +8,7 @@
 use sha1::{Digest, Sha1};
 
 pub mod assuan;
+pub mod encode;
 pub mod openpgp;
 
 /// Build a single `(len:name len:value)` term.

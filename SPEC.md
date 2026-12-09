@@ -16,7 +16,7 @@ The replacement must work with the existing (already restored) configuration, ke
 - No GUI/passphrase UI beyond what is required to match existing agent behavior (prefer Trezor on-device confirmation/PIN as today).
 - No key generation workflow that changes derivation/identity semantics.
 - No network services; no telemetry; no remote code download/exec at runtime.
-- `trezor-gpg-agent init` (key creation) is out of scope — the keys already exist in the restored keyring. Only the *serving* agent is required.
+- `trezor-gpg-agent init` (key creation) IS implemented: it creates a new GPG home with a primary signing key and an encryption subkey, with an optional `--time` to reproduce an existing key. SSH identity export is also implemented (`trezor-agent <identity>` prints the pubkey).
 
 ## 3. Existing system contract (must remain compatible)
 
@@ -139,7 +139,7 @@ All of the following was verified against the real device; see §13 for the prec
 - **SLIP-0013**, not BIP32. Curve `ed25519` for SSH, `nist256p1` for GPG signing, `nist256p1` ECDH for GPG decryption.
 - SSH identity string: the text inside `<...|curve>` from the `.pub` comment, e.g. `ssh://ig0r.org` style `ssh://<user@host>`. Re-serialized as ASCII via `unidecode` before hashing.
 - GPG identity string: `gpg://<user_id>` where `<user_id>` is an OpenPGP UID of the key. **The agent MUST iterate all UIDs of a key until the derived public key's keygrip matches the stored keygrip.** Never assume the first UID is the source (one local key was created from its second UID and has since been reordered by gpg).
-- GPG key creation timestamp: the `created` field of the OpenPGP key packet is hashed into the fingerprint and keygrip, so it is part of the key identity. Recreating an existing key requires the original timestamp (`trezor-gpg-agent init --time <epoch>`). The serving agents read `created` from the exported packet, so serving is unaffected; this matters only for key generation (out of scope, see §2).
+- GPG key creation timestamp: the `created` field of the OpenPGP key packet is hashed into the fingerprint and keygrip, so it is part of the key identity. Recreating an existing key requires the original timestamp (`trezor-gpg-agent init --time <epoch>`). The serving agents read `created` from the exported packet, so serving is unaffected.
 - ed25519 SSH signing: device `SignIdentity` returns 65 bytes `\x00 ‖ 64-byte sig`; strip the leading byte.
 - GPG nist256p1 signing: pass the 32-byte digest to `SignIdentity` as `challenge_hidden`; device returns 65 bytes `\x00 ‖ r ‖ s`; strip the leading byte, split into `r`/`s`.
 - **`SignIdentity` treats `challenge_hidden` as the already-computed digest — it does NOT hash it again.** Do not double-hash.

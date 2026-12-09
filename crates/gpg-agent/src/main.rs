@@ -4,11 +4,13 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 use trezor_core::device::Device;
+use trezor_core::gpg::encode::{self, PublicKey};
 use trezor_core::gpg::openpgp::parse_export;
 use trezor_core::identity::Identity;
+use trezor_core::slip13::DerivationPath;
 use trezor_gpg_agent::handler::{GpgDevice, Handler, KeyMap};
 
 /// GPG agent for Trezor hardware wallet.
@@ -16,7 +18,7 @@ use trezor_gpg_agent::handler::{GpgDevice, Handler, KeyMap};
 #[command(name = "trezor-gpg-agent", version, about)]
 struct Args {
     /// Increase verbosity (-v, -vv, -vvv).
-    #[arg(short = 'v', action = clap::ArgAction::Count)]
+    #[arg(short = 'v', action = clap::ArgAction::Count, global = true)]
     verbose: u8,
 
     /// Run in foreground (do not daemonize).
@@ -26,6 +28,31 @@ struct Args {
     /// GnuPG home directory (defaults to $GNUPGHOME).
     #[arg(long)]
     homedir: Option<String>,
+
+    #[command(subcommand)]
+    command: Option<Command_>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command_ {
+    /// Create a new hardware-backed GPG identity.
+    Init {
+        /// User ID, e.g. "Alice Example <alice@example.com>".
+        user_id: String,
+
+        /// Creation timestamp (Unix epoch). Defaults to 0 (1970-01-01).
+        /// Pass the original timestamp to recreate an existing key.
+        #[arg(short = 't', long, default_value_t = 0)]
+        time: u32,
+
+        /// ECDSA curve for the signing key.
+        #[arg(short = 'e', long, default_value = "nist256p1")]
+        ecdsa_curve: String,
+
+        /// GPG home directory to create (defaults to ~/.gnupg/trezor).
+        #[arg(long)]
+        homedir: Option<String>,
+    },
 }
 
 /// A `GpgDevice` backed by the Trezor device.
@@ -187,6 +214,216 @@ fn main() {
 }
 
 fn run(args: Args) -> io::Result<()> {
+    match args.command {
+        Some(Command_::Init {
+            user_id,
+            time,
+            ecdsa_curve,
+            homedir,
+        }) => run_init(&user_id, time, &ecdsa_curve, homedir),
+        None => run_agent(args),
+    }
+}
+
+/// Create a new hardware-backed GPG identity.
+fn run_init(
+    user_id: &str,
+    time: u32,
+    ecdsa_curve: &str,
+    homedir: Option<String>,
+) -> io::Result<()> {
+    if ecdsa_curve != "nist256p1" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unsupported curve for GPG init: {ecdsa_curve}"),
+        ));
+    }
+
+    let homedir = homedir
+        .or_else(|| std::env::var("GNUPGHOME").ok())
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            format!("{home}/.gnupg/trezor")
+        });
+    let homedir = trezor_core::path::expand_home(&homedir);
+
+    if Path::new(&homedir).exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("GPG home {homedir} exists; remove it manually if required"),
+        ));
+    }
+
+    log::info!("creating GPG identity for {user_id:?} (time={time}) in {homedir}");
+
+    let device = Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?;
+
+    // Derive the signing key (ecdh=false) and encryption key (ecdh=true).
+    let identity = Identity::gpg(user_id);
+    let bytes = identity
+        .to_bytes()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+
+    let sign_path =
+        DerivationPath::for_identity(&bytes, false).map_err(|e| io::Error::other(e.to_string()))?;
+    let ecdh_path =
+        DerivationPath::for_identity(&bytes, true).map_err(|e| io::Error::other(e.to_string()))?;
+
+    let sign_raw = device
+        .get_public_key(sign_path.as_slice(), "nist256p1")
+        .map_err(|e| io::Error::other(format!("device: {e}")))?;
+    let ecdh_raw = device
+        .get_public_key(ecdh_path.as_slice(), "nist256p1")
+        .map_err(|e| io::Error::other(format!("device: {e}")))?;
+
+    // Decompress the 33-byte compressed points to 65-byte uncompressed.
+    let sign_point = decompress_nist256(&sign_raw)
+        .ok_or_else(|| io::Error::other("failed to decompress signing key"))?;
+    let ecdh_point = decompress_nist256(&ecdh_raw)
+        .ok_or_else(|| io::Error::other("failed to decompress encryption key"))?;
+
+    let primary = PublicKey::nist256_signing(time, sign_point);
+    let subkey = PublicKey::nist256_ecdh(time, ecdh_point);
+
+    // Signer: sign a SHA-256 digest on the device with the signing identity.
+    let signer = |digest: &[u8]| -> Result<([u8; 32], [u8; 32]), String> {
+        let sig = device
+            .sign_identity(&identity, digest, "nist256p1")
+            .map_err(|e| e.to_string())?;
+        if sig.len() != 64 {
+            return Err(format!("unexpected signature length: {}", sig.len()));
+        }
+        let mut r = [0u8; 32];
+        let mut s = [0u8; 32];
+        r.copy_from_slice(&sig[..32]);
+        s.copy_from_slice(&sig[32..]);
+        Ok((r, s))
+    };
+
+    let primary_bytes =
+        encode::create_primary(user_id, &primary, &signer).map_err(io::Error::other)?;
+    let full_bytes =
+        encode::create_subkey(&primary_bytes, &subkey, &signer).map_err(io::Error::other)?;
+    let armored = encode::armor(&full_bytes, "PUBLIC KEY BLOCK");
+
+    let fingerprint = hex::encode_upper(primary.fingerprint());
+
+    // Create the GPG home and import the key.
+    std::fs::create_dir_all(&homedir)?;
+    std::fs::set_permissions(
+        &homedir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )?;
+
+    write_agent_script(&homedir)?;
+    write_gpg_conf(&homedir, &fingerprint)?;
+    write_env_script(&homedir)?;
+
+    import_key(&homedir, &armored)?;
+    import_ownertrust(&homedir, &fingerprint)?;
+
+    println!("Created GPG identity {fingerprint} for {user_id:?}");
+    println!("GPG home: {homedir}");
+    Ok(())
+}
+
+/// Decompress a 33-byte SEC1 compressed nist256p1 point to 65 bytes.
+fn decompress_nist256(pubkey: &[u8]) -> Option<Vec<u8>> {
+    use p256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
+    use p256::{EncodedPoint, PublicKey};
+
+    if pubkey.len() != 33 {
+        return None;
+    }
+    let encoded = EncodedPoint::from_bytes(pubkey).ok()?;
+    let pk = PublicKey::from_encoded_point(&encoded);
+    if pk.is_some().into() {
+        Some(pk.unwrap().to_encoded_point(false).as_bytes().to_vec())
+    } else {
+        None
+    }
+}
+
+fn write_agent_script(homedir: &str) -> io::Result<()> {
+    let path = Path::new(homedir).join("run-agent.sh");
+    let agent = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "/usr/bin/trezor-gpg-agent".to_string());
+    let path_env = std::env::var("PATH").unwrap_or_default();
+    let contents = format!("#!/bin/sh\nexport PATH=\"{path_env}\"\n\"{agent}\" -vv $*\n");
+    std::fs::write(&path, contents)?;
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
+fn write_gpg_conf(homedir: &str, fingerprint: &str) -> io::Result<()> {
+    let path = Path::new(homedir).join("gpg.conf");
+    let agent_script = Path::new(homedir).join("run-agent.sh");
+    let contents = format!(
+        "# Hardware-based GPG configuration\nagent-program \"{}\"\npersonal-digest-preferences SHA512\ndefault-key {fingerprint}\n",
+        agent_script.display()
+    );
+    std::fs::write(&path, contents)
+}
+
+fn write_env_script(homedir: &str) -> io::Result<()> {
+    let path = Path::new(homedir).join("env");
+    let contents = format!(
+        "#!/bin/bash\nset -eu\nexport GNUPGHOME={homedir}\nCOMMAND=$*\nif [ -z \"${{COMMAND}}\" ]\nthen\n    ${{SHELL}}\nelse\n    ${{COMMAND}}\nfi\n"
+    );
+    std::fs::write(&path, contents)?;
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
+fn import_key(homedir: &str, armored: &str) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut child = Command::new("gpg")
+        .arg("--homedir")
+        .arg(homedir)
+        .arg("--batch")
+        .arg("--import")
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .as_mut()
+        .ok_or_else(|| io::Error::other("no stdin"))?
+        .write_all(armored.as_bytes())?;
+    let out = child.wait_with_output()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // The import succeeds even if gpg cannot reach the agent (the agent is not
+    // running yet for a freshly created home). Treat "imported: 1" as success.
+    if out.status.success() || stderr.contains("imported: 1") {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("gpg --import failed: {stderr}")))
+    }
+}
+
+fn import_ownertrust(homedir: &str, fingerprint: &str) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut child = Command::new("gpg")
+        .arg("--homedir")
+        .arg(homedir)
+        .arg("--batch")
+        .arg("--import-ownertrust")
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .as_mut()
+        .ok_or_else(|| io::Error::other("no stdin"))?
+        .write_all(format!("{fingerprint}:6\n").as_bytes())?;
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(io::Error::other("gpg --import-ownertrust failed"));
+    }
+    Ok(())
+}
+
+fn run_agent(args: Args) -> io::Result<()> {
     let homedir = args
         .homedir
         .or_else(|| std::env::var("GNUPGHOME").ok())

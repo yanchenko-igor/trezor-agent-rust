@@ -26,7 +26,13 @@ crates/
   configured keys, and `ssh-keygen -Y sign` produces signatures that verify
   against the public keys.
 - **GPG agent** (`trezor-gpg-agent`) — works end-to-end: `gpg --clearsign`
-  produces a valid nist256p1 signature through the device.
+  produces a valid nist256p1 signature through the device, and `gpg --decrypt`
+  works via the ECDH subkey.
+- **Identity creation** — `trezor-agent <identity>` exports an SSH pubkey;
+  `trezor-gpg-agent init [--time <epoch>] <user_id>` creates a new GPG home
+  (primary signing key + encryption subkey). Verified: a key created by the
+  Rust `init` signs and decrypts through the Rust agent, and its fingerprint
+  matches the Python reference byte-for-byte.
 
 Both agents are functional. Packaging and systemd units are in `contrib/` and
 `PKGBUILD`.
@@ -50,6 +56,9 @@ SSH_AUTH_SOCK=/run/user/$UID/trezor-agent/S.ssh ssh-add -L
 # GPG agent
 GNUPGHOME=~/.gnupg/trezor trezor-gpg-agent -vv
 echo test | GNUPGHOME=~/.gnupg/trezor gpg --clearsign
+
+# Create a new GPG identity (optional --time <epoch> to reproduce a key)
+trezor-gpg-agent init "Alice Example <alice@example.com>"
 ```
 
 See [`docs/IDENTITIES.md`](docs/IDENTITIES.md) for creating SSH and GPG

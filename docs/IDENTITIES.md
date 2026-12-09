@@ -58,22 +58,30 @@ The default curve is `ed25519`. Pass `-e nist256p1` for an ECDSA identity
 A GPG identity is a user ID like `Alice Example <alice@example.com>`. The
 device derives a nist256p1 key from it.
 
-**Key generation is not implemented in this Rust port.** The original Python
-`trezor-gpg-agent init` creates a new GPG home with a primary signing key and
-an encryption subkey. Use it once to create the identity, then serve it with
-the Rust agent:
+### Create a new identity
 
 ```sh
-# one-time, with the Python trezor-agent installed:
 trezor-gpg-agent init "Alice Example <alice@example.com>"
+```
 
-# afterwards, the Rust agent serves the resulting ~/.gnupg/trezor keyring:
+This creates a new GPG home (default `~/.gnupg/trezor`, or `--homedir`), with:
+
+- a **primary key** (nist256p1, certify + sign),
+- an **encryption subkey** (nist256p1 ECDH),
+- `gpg.conf`, `run-agent.sh`, and `env` helper scripts.
+
+The device asks for confirmation (and the passphrase, if enabled) for each
+signature. The command prints the new fingerprint.
+
+Then serve it:
+
+```sh
 GNUPGHOME=~/.gnupg/trezor trezor-gpg-agent -vv
 ```
 
-The Rust agent discovers keys by exporting all public keys from `GNUPGHOME`
-and mapping each keygrip back to its user ID, so any key created by the Python
-tool (or imported) is served automatically.
+The agent discovers keys by exporting all public keys from `GNUPGHOME` and
+mapping each keygrip back to its user ID, so any key in the home (created here
+or imported) is served automatically.
 
 ### The creation timestamp matters
 
@@ -102,12 +110,15 @@ To read the timestamp of an existing key:
 GNUPGHOME=~/.gnupg/trezor gpg --list-keys --with-colons | awk -F: '/^pub/{print $6}'
 ```
 
-### Why not generate in Rust?
+### Options
 
-Creating a GPG key means constructing OpenPGP packets (primary key, user ID,
-self-signature, encryption subkey, binding signature) and signing them on the
-device. That is a one-time setup step, and the existing keys already exist, so
-it is out of scope for the serving agents. See `SPEC.md` §2.
+| Flag | Meaning |
+|---|---|
+| `--time <epoch>` | Creation timestamp (default `0`). |
+| `--ecdsa-curve <name>` | Signing curve (default `nist256p1`). |
+| `--homedir <dir>` | GPG home to create (default `~/.gnupg/trezor`). |
+
+The command refuses to overwrite an existing home; remove it manually first.
 
 ## Verifying an identity
 
