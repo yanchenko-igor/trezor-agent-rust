@@ -3,11 +3,21 @@
 //! Wraps `trezor-client` and exposes the three operations the agents need:
 //! `get_public_key`, `sign_identity`, and `get_ecdh_session_key`.
 //!
-//! Mirrors `libagent/device/trezor.py`:
-//! - one cached session per process (reconnecting per request would force a
-//!   passphrase re-entry on every operation),
-//! - `PassphraseSetting::AUTO` semantics: on-device passphrase entry when the
-//!   device supports it, default wallet otherwise.
+//! ## Device access model
+//!
+//! The `trezor-client` USB transport (rusb) claims the HID interface
+//! **exclusively** for as long as the `Trezor` handle is alive. Unlike the
+//! Python `hidapi` transport, it does not allow two processes to hold the
+//! device at once. To let the SSH and GPG agents coexist, we therefore open
+//! the device **per operation** and drop it immediately afterwards, releasing
+//! the interface between calls.
+//!
+//! The device caches the passphrase-derived session for a short window, so
+//! reconnecting per operation does not re-prompt for the passphrase on every
+//! call (verified against the device).
+//!
+//! Within one process, a mutex serializes operations so concurrent agent
+//! connections don't race for the device.
 
 use std::sync::Mutex;
 
@@ -34,28 +44,32 @@ pub enum DeviceError {
     BadPublicKeyLength(usize),
 }
 
-/// A cached connection to a Trezor device.
+/// A handle to the Trezor device.
 ///
-/// The inner `Trezor` is guarded by a mutex because the agent serves requests
-/// from multiple connections but the device is a single resource.
+/// The USB transport is opened per operation and released afterwards, so the
+/// device is not held exclusively between calls. The mutex serializes
+/// operations within this process.
 pub struct Device {
-    inner: Mutex<Trezor>,
+    lock: Mutex<()>,
 }
 
 impl Device {
-    /// Connect to the first available Trezor and initialize a session.
+    /// Create a device handle.
     ///
-    /// This triggers the on-device passphrase prompt if the device has
-    /// passphrase protection enabled (the user enters it on the device).
+    /// This does not open the USB device; the transport is opened lazily on
+    /// each operation. Call [`Device::probe`] to verify a device is present.
     pub fn connect() -> Result<Self, DeviceError> {
-        let mut trezor = trezor_client::unique(false).map_err(|e| match e {
-            TrezorError::NoDeviceFound => DeviceError::NotFound,
-            other => DeviceError::Trezor(other),
-        })?;
-        trezor.init_device(None)?;
         Ok(Device {
-            inner: Mutex::new(trezor),
+            lock: Mutex::new(()),
         })
+    }
+
+    /// Verify a device is present and reachable, then release it.
+    pub fn probe(&self) -> Result<(), DeviceError> {
+        let _guard = self.lock.lock().expect("device mutex poisoned");
+        let mut trezor = open()?;
+        trezor.init_device(None)?;
+        Ok(())
     }
 
     /// Get the public key for an identity at the given SLIP-0013 path.
@@ -63,12 +77,9 @@ impl Device {
     /// Returns the raw public key bytes as the device reports them (33 bytes
     /// for ed25519 with a leading `\x00`/`\x01`, 33 bytes compressed for
     /// nist256p1).
-    pub fn get_public_key(
-        &self,
-        path: &[u32],
-        curve: &str,
-    ) -> Result<Vec<u8>, DeviceError> {
-        let mut trezor = self.inner.lock().expect("device mutex poisoned");
+    pub fn get_public_key(&self, path: &[u32], curve: &str) -> Result<Vec<u8>, DeviceError> {
+        let _guard = self.lock.lock().expect("device mutex poisoned");
+        let mut trezor = open()?;
 
         let mut req = GetPublicKey::new();
         req.address_n = path.to_vec();
@@ -93,7 +104,8 @@ impl Device {
         digest: &[u8],
         curve: &str,
     ) -> Result<Vec<u8>, DeviceError> {
-        let mut trezor = self.inner.lock().expect("device mutex poisoned");
+        let _guard = self.lock.lock().expect("device mutex poisoned");
+        let mut trezor = open()?;
 
         let proto = identity_to_proto(identity);
         let resp = trezor.sign_identity(proto, digest.to_vec(), curve.to_string())?;
@@ -115,7 +127,8 @@ impl Device {
         peer_public_key: &[u8],
         curve: &str,
     ) -> Result<Vec<u8>, DeviceError> {
-        let mut trezor = self.inner.lock().expect("device mutex poisoned");
+        let _guard = self.lock.lock().expect("device mutex poisoned");
+        let mut trezor = open()?;
 
         let proto = identity_to_proto(identity);
         let resp =
@@ -123,6 +136,18 @@ impl Device {
         let result = handle_interaction(resp)?;
         Ok(result.session_key().to_vec())
     }
+}
+
+/// Open the device and initialize a session.
+///
+/// The returned `Trezor` holds the USB interface; dropping it releases it.
+fn open() -> Result<Trezor, DeviceError> {
+    let mut trezor = trezor_client::unique(false).map_err(|e| match e {
+        TrezorError::NoDeviceFound => DeviceError::NotFound,
+        other => DeviceError::Trezor(other),
+    })?;
+    trezor.init_device(None)?;
+    Ok(trezor)
 }
 
 /// Convert an `Identity` into the protobuf `IdentityType` the device expects.

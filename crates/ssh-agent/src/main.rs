@@ -121,6 +121,9 @@ fn run(args: Args) -> io::Result<()> {
     let device = Arc::new(
         Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?,
     );
+    device
+        .probe()
+        .map_err(|e| io::Error::other(format!("device: {e}")))?;
     let handler = Handler::new(keys, DeviceSigner { device });
 
     // Bind the socket with restrictive permissions (dir 0700, socket 0600).

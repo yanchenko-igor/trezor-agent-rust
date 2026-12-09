@@ -26,14 +26,13 @@ Point SSH at the agent socket (add to your shell rc):
 export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/trezor-agent/S.ssh"
 ```
 
-## Device exclusivity
+## Device access
 
-The Trezor is a single exclusive USB resource. Only one process can hold the
-HID connection at a time, so the SSH and GPG agents cannot both hold the device
-simultaneously. The agents connect lazily and `Restart=always` retries if the
-device is busy; in practice this is fine because the device is only held during
-a signature. If you hit `Resource busy`, stop the other agent or wait for its
-session to time out.
+The Trezor is a single USB device. The agents open it per operation and release
+it immediately afterwards, so the SSH and GPG agents can run concurrently and
+both sign successfully. (The Rust `trezor-client` transport claims the HID
+interface exclusively while a handle is open, so holding a long-lived handle
+would block the other agent — the per-operation model avoids that.)
 
 ## No socket units
 

@@ -201,6 +201,9 @@ fn run(args: Args) -> io::Result<()> {
     let device = Arc::new(
         Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?,
     );
+    device
+        .probe()
+        .map_err(|e| io::Error::other(format!("device: {e}")))?;
     let keymap = KeyMap::new(blocks);
 
     let sock_path = agent_socket_path(&homedir)?;

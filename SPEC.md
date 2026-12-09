@@ -171,22 +171,28 @@ All of the following was verified against the real device; see §13 for the prec
 - Correct `SIGTERM`/`SIGINT` handling for clean shutdown.
 - `-vv` logging to stderr (systemd captures to journald); GPG agent may also log to `$GNUPGHOME/gpg-agent.log` as the original does.
 
-### 7.1 Device exclusivity (IMPORTANT)
+### 7.1 Device access model (IMPORTANT)
 
-The Trezor is a **single exclusive USB resource**: only one process can hold the
-HID connection at a time. If the SSH agent is running and holding the device,
-the GPG agent fails to connect with `Resource busy` (and vice versa).
+The Trezor is a single USB device, but it **can** be shared between processes
+if each process releases the HID interface between operations.
 
-Consequences:
-- The two agents cannot both hold the device simultaneously. In practice the
-  device is only held while a signature is in progress; the agents connect
-  lazily and the OS serializes access, but a long-lived session in one agent
-  blocks the other.
-- The systemd units therefore must NOT both be started eagerly if both need
-  the device at once. Either start them on demand, or accept that the second
-  agent will retry (`Restart=always` + `RestartSec`) until the device is free.
-- This matches the original Python agents' behavior (they also connect lazily
-  and the device is exclusive).
+- The Python `hidapi` transport allows multiple processes to hold the device
+  simultaneously, so the original agents coexisted (e.g. gopass + git sync
+  using GPG while the SSH agent was also running).
+- The Rust `trezor-client` transport (rusb) claims the HID interface
+  **exclusively** for as long as the `Trezor` handle is alive. Holding one
+  cached handle per process therefore blocks the other agent with
+  `Resource busy`.
+- **Solution:** open the device per operation and drop it immediately
+  afterwards, releasing the interface between calls. The device caches the
+  passphrase-derived session for a short window, so reconnecting per operation
+  does not re-prompt for the passphrase on every call (verified against the
+  device).
+- Within one process, a mutex serializes operations so concurrent agent
+  connections don't race for the device.
+
+With this model the SSH and GPG agents run concurrently and both sign
+successfully (verified).
 
 ### 7.2 Socket activation
 
