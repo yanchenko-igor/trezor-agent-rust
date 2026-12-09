@@ -8,6 +8,7 @@
 pub mod device;
 pub mod gpg;
 pub mod identity;
+pub mod path;
 pub mod slip13;
 pub mod socket;
 pub mod ssh;

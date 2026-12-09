@@ -5,12 +5,22 @@ Example units that run the agents as resident user services.
 ## Install
 
 ```sh
-mkdir -p ~/.config/systemd/user
+mkdir -p ~/.config/systemd/user ~/.config/trezor-agent
 cp trezor-ssh-agent.service trezor-gpg-agent.service ~/.config/systemd/user/
+cp ssh.env.example ~/.config/trezor-agent/ssh.env
 ```
 
-Edit `trezor-ssh-agent.service` and replace `%h/.ssh/venomous.pub` with the
-path to your exported public keys (or a single identity).
+Edit `~/.config/trezor-agent/ssh.env` and set `TREZOR_SSH_PUBKEYS` to the
+space-separated paths of your exported public key files, e.g.:
+
+```sh
+TREZOR_SSH_PUBKEYS=%h/.ssh/trezor.pub
+```
+
+The unit reads this file via `EnvironmentFile=`; there is no hardcoded key
+filename in the shipped unit. (The binary also accepts pubkey files as
+positional arguments, or the `TREZOR_SSH_PUBKEYS` environment variable
+directly.)
 
 Then:
 

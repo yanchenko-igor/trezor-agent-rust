@@ -31,6 +31,8 @@ package() {
         "$pkgdir/usr/lib/systemd/user/trezor-ssh-agent.service"
     install -Dm644 contrib/systemd/trezor-gpg-agent.service \
         "$pkgdir/usr/lib/systemd/user/trezor-gpg-agent.service"
+    install -Dm644 contrib/systemd/ssh.env.example \
+        "$pkgdir/usr/share/doc/$pkgname/ssh.env.example"
 
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
     install -Dm644 SPEC.md "$pkgdir/usr/share/doc/$pkgname/SPEC.md"

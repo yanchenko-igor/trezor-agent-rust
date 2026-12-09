@@ -40,8 +40,8 @@ Both agents are functional. Packaging and systemd units are in `contrib/` and
 ## Usage
 
 ```sh
-# SSH agent
-trezor-agent --foreground --sock-path /run/user/$UID/trezor-agent/S.ssh ~/.ssh/id_ed25519.pub
+# SSH agent (pubkey files as args, or via TREZOR_SSH_PUBKEYS)
+trezor-agent --foreground --sock-path /run/user/$UID/trezor-agent/S.ssh ~/.ssh/trezor.pub
 SSH_AUTH_SOCK=/run/user/$UID/trezor-agent/S.ssh ssh-add -L
 
 # GPG agent

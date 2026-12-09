@@ -48,7 +48,8 @@ impl Signer for DeviceSigner {
 fn load_keys(paths: &[String]) -> io::Result<Vec<LoadedKey>> {
     let mut keys = Vec::new();
     for path in paths {
-        let contents = std::fs::read_to_string(path)
+        let expanded = trezor_core::path::expand_home(path);
+        let contents = std::fs::read_to_string(&expanded)
             .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
         for line in contents.lines() {
             let line = line.trim();
@@ -109,7 +110,23 @@ fn run(args: Args) -> io::Result<()> {
         .sock_path
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--sock-path is required"))?;
 
-    let keys = load_keys(&args.pubkey_files)?;
+    // Pubkey files come from positional args, or from the TREZOR_SSH_PUBKEYS
+    // environment variable (space-separated paths) when no args are given.
+    let pubkey_files = if args.pubkey_files.is_empty() {
+        std::env::var("TREZOR_SSH_PUBKEYS")
+            .map(|v| v.split_whitespace().map(|s| s.to_string()).collect())
+            .unwrap_or_default()
+    } else {
+        args.pubkey_files
+    };
+    if pubkey_files.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no pubkey files: pass them as arguments or set TREZOR_SSH_PUBKEYS",
+        ));
+    }
+
+    let keys = load_keys(&pubkey_files)?;
     if keys.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
