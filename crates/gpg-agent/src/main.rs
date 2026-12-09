@@ -465,11 +465,12 @@ fn run_agent(args: Args) -> io::Result<()> {
     log::info!("parsed {} key blocks from {homedir}", blocks.len());
 
     let version = gpg_version(&homedir);
+    // Do not probe the device at startup: opening it here would consume a
+    // passphrase prompt before any operation. The device is opened lazily on
+    // the first sign/decrypt, matching the Python agent.
     let device = Arc::new(Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?);
-    device
-        .probe()
-        .map_err(|e| io::Error::other(format!("device: {e}")))?;
-    let keymap = KeyMap::new(blocks);
+    let cache_path = Path::new(&homedir).join("trezor-agent-cache");
+    let keymap = KeyMap::new(blocks).with_cache(cache_path);
 
     let sock_path = match args.sock_path {
         Some(p) => trezor_core::path::expand_home(&p),
