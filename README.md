@@ -28,8 +28,14 @@ crates/
 - **GPG agent** (`trezor-gpg-agent`) — works end-to-end: `gpg --clearsign`
   produces a valid nist256p1 signature through the device.
 
-Both agents are functional. Remaining: systemd socket-activation hardening,
-packaging (PKGBUILD), and acceptance testing against the restored units.
+Both agents are functional. Packaging and systemd units are in `contrib/` and
+`PKGBUILD`.
+
+## Packaging
+
+- `PKGBUILD` — Arch package (installs both binaries, udev rules, systemd units).
+- `contrib/udev/51-trezor.rules` — Trezor USB permissions.
+- `contrib/systemd/` — user service units (see its README).
 
 ## Usage
 

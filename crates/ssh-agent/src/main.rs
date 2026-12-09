@@ -1,5 +1,5 @@
 use std::io::{self, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -123,11 +123,8 @@ fn run(args: Args) -> io::Result<()> {
     );
     let handler = Handler::new(keys, DeviceSigner { device });
 
-    // Remove a stale socket file if present.
-    if Path::new(&sock_path).exists() {
-        std::fs::remove_file(&sock_path)?;
-    }
-    let listener = UnixListener::bind(&sock_path)?;
+    // Bind the socket with restrictive permissions (dir 0700, socket 0600).
+    let listener = trezor_core::socket::bind_secure(Path::new(&sock_path))?;
     log::info!("listening on {sock_path}");
 
     for stream in listener.incoming() {

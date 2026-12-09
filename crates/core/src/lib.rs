@@ -10,6 +10,7 @@ pub mod slip13;
 pub mod ssh;
 pub mod gpg;
 pub mod device;
+pub mod socket;
 
 pub use identity::{Identity, IdentityError};
 pub use slip13::{DerivationPath, Slip13Error};

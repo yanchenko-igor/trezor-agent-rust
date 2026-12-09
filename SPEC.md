@@ -171,6 +171,32 @@ All of the following was verified against the real device; see §13 for the prec
 - Correct `SIGTERM`/`SIGINT` handling for clean shutdown.
 - `-vv` logging to stderr (systemd captures to journald); GPG agent may also log to `$GNUPGHOME/gpg-agent.log` as the original does.
 
+### 7.1 Device exclusivity (IMPORTANT)
+
+The Trezor is a **single exclusive USB resource**: only one process can hold the
+HID connection at a time. If the SSH agent is running and holding the device,
+the GPG agent fails to connect with `Resource busy` (and vice versa).
+
+Consequences:
+- The two agents cannot both hold the device simultaneously. In practice the
+  device is only held while a signature is in progress; the agents connect
+  lazily and the OS serializes access, but a long-lived session in one agent
+  blocks the other.
+- The systemd units therefore must NOT both be started eagerly if both need
+  the device at once. Either start them on demand, or accept that the second
+  agent will retry (`Restart=always` + `RestartSec`) until the device is free.
+- This matches the original Python agents' behavior (they also connect lazily
+  and the device is exclusive).
+
+### 7.2 Socket activation
+
+The agents bind their own socket paths; they do **not** use systemd
+`LISTEN_FDS` fd passing. Therefore the systemd `.socket` units are **not used**
+for either agent — the `.service` units bind the sockets directly. (A `.socket`
+unit plus a self-binding service would race: systemd holds the socket, the
+service tries to bind the same path and either fails or steals it, leaving two
+listeners.)
+
 ## 8. Configuration / environment
 
 - Honor `GNUPGHOME` (critical for gpg agent isolation to `~/.gnupg/trezor`).

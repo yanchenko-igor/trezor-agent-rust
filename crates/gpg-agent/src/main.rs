@@ -1,5 +1,5 @@
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -205,13 +205,7 @@ fn run(args: Args) -> io::Result<()> {
 
     let sock_path = agent_socket_path(&homedir)?;
     let sock_path = Path::new(&sock_path);
-    if let Some(parent) = sock_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    if sock_path.exists() {
-        std::fs::remove_file(sock_path)?;
-    }
-    let listener = UnixListener::bind(sock_path)?;
+    let listener = trezor_core::socket::bind_secure(sock_path)?;
     log::info!("listening on {}", sock_path.display());
 
     for stream in listener.incoming() {
