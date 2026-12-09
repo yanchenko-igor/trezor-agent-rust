@@ -1,7 +1,7 @@
 # Maintainer: Igor Yanchenko <yanchenko.igor@gmail.com>
 
 pkgname=trezor-agent-rust
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Rust SSH and GPG agents for Trezor hardware wallets (drop-in replacement for trezor-agent)"
 arch=('x86_64')
