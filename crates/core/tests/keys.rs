@@ -15,8 +15,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
 
 #[test]
 fn parse_identity_comment_extracts_pair() {
-    let (id, curve) =
-        parse_identity_comment("<ssh://alice@example.com|ed25519>").expect("comment");
+    let (id, curve) = parse_identity_comment("<ssh://alice@example.com|ed25519>").expect("comment");
     assert_eq!(id, "ssh://alice@example.com");
     assert_eq!(curve, "ed25519");
 }
@@ -59,7 +58,10 @@ fn nist256_keygrip_matches_reference() {
     )
     .unwrap();
     let grip = keygrip_nist256(&pubkey);
-    assert_eq!(hex::encode(grip), "cc7ebb65bb3dae758e0b7dba6305c62cf88e87a7");
+    assert_eq!(
+        hex::encode(grip),
+        "cc7ebb65bb3dae758e0b7dba6305c62cf88e87a7"
+    );
 }
 
 #[test]

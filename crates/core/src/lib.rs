@@ -5,13 +5,13 @@
 //! the derivation must reproduce the on-disk keys byte-for-byte before any
 //! agent protocol work begins.
 
+pub mod device;
+pub mod gpg;
 pub mod identity;
 pub mod slip13;
-pub mod ssh;
-pub mod gpg;
-pub mod device;
 pub mod socket;
+pub mod ssh;
 
+pub use device::{Device, DeviceError};
 pub use identity::{Identity, IdentityError};
 pub use slip13::{DerivationPath, Slip13Error};
-pub use device::{Device, DeviceError};

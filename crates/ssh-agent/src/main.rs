@@ -87,14 +87,14 @@ fn handle_connection<S: Signer>(stream: UnixStream, handler: &Handler<S>) -> io:
 
 fn main() {
     let args = Args::parse();
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or(match args.verbose {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+        match args.verbose {
             0 => "warn",
             1 => "info",
             2 => "debug",
             _ => "trace",
-        }),
-    )
+        },
+    ))
     .init();
 
     if let Err(e) = run(args) {
@@ -118,9 +118,7 @@ fn run(args: Args) -> io::Result<()> {
     }
     log::info!("loaded {} identities", keys.len());
 
-    let device = Arc::new(
-        Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?,
-    );
+    let device = Arc::new(Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?);
     device
         .probe()
         .map_err(|e| io::Error::other(format!("device: {e}")))?;

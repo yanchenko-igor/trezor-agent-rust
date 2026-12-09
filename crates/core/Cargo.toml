@@ -9,11 +9,8 @@ description = "SLIP-0013 derivation, identity parsing, and keygrip logic for tre
 [dependencies]
 sha2.workspace = true
 sha1.workspace = true
-ed25519-dalek.workspace = true
-p256.workspace = true
 hex.workspace = true
 thiserror.workspace = true
-log.workspace = true
 regex.workspace = true
 base64.workspace = true
 trezor-client.workspace = true
@@ -21,3 +18,4 @@ protobuf.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
+ed25519-dalek.workspace = true

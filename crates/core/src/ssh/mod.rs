@@ -3,8 +3,8 @@
 //!
 //! Mirrors `libagent/formats.py` and `libagent/ssh/__init__.py::parse_config`.
 
-use base64::Engine;
 use crate::identity::Identity;
+use base64::Engine;
 
 pub mod agent;
 

@@ -334,7 +334,10 @@ mod tests {
         let kp = parse_key_packet(&body, true).unwrap();
         assert_eq!(kp.algo, 19);
         assert_eq!(kp.curve_oid, OID_NIST256P1);
-        assert_eq!(hex::encode(kp.keygrip), "cc7ebb65bb3dae758e0b7dba6305c62cf88e87a7");
+        assert_eq!(
+            hex::encode(kp.keygrip),
+            "cc7ebb65bb3dae758e0b7dba6305c62cf88e87a7"
+        );
     }
 
     #[test]

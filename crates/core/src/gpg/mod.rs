@@ -7,8 +7,8 @@
 
 use sha1::{Digest, Sha1};
 
-pub mod openpgp;
 pub mod assuan;
+pub mod openpgp;
 
 /// Build a single `(len:name len:value)` term.
 fn term(name: &str, value: &[u8]) -> Vec<u8> {

@@ -43,7 +43,9 @@ impl Identity {
         )
         .expect("identity regex is valid");
 
-        let caps = re.captures(s).ok_or_else(|| IdentityError::MissingHost(s.to_string()))?;
+        let caps = re
+            .captures(s)
+            .ok_or_else(|| IdentityError::MissingHost(s.to_string()))?;
 
         // Python drops empty-string groups (`{k: v for k, v in result.items() if v}`).
         let group = |name: &str| -> Option<String> {

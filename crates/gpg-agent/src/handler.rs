@@ -15,7 +15,12 @@ pub trait GpgDevice {
     /// Derive the public key for an identity at a path.
     fn public_key(&self, path: &[u32], curve: &str) -> io::Result<Vec<u8>>;
     /// Sign a 32-byte digest, returning `(r, s)`.
-    fn sign_digest(&self, identity: &Identity, digest: &[u8], curve: &str) -> io::Result<([u8; 32], [u8; 32])>;
+    fn sign_digest(
+        &self,
+        identity: &Identity,
+        digest: &[u8],
+        curve: &str,
+    ) -> io::Result<([u8; 32], [u8; 32])>;
     /// ECDH with a peer public key.
     fn ecdh(&self, identity: &Identity, peer: &[u8], curve: &str) -> io::Result<Vec<u8>>;
 }
@@ -296,9 +301,7 @@ fn parse_ecdh_point(line: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|w| w == needle)
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]
@@ -311,7 +314,12 @@ mod tests {
         fn public_key(&self, _path: &[u32], _curve: &str) -> io::Result<Vec<u8>> {
             Err(io::Error::other("no device"))
         }
-        fn sign_digest(&self, _i: &Identity, _d: &[u8], _c: &str) -> io::Result<([u8; 32], [u8; 32])> {
+        fn sign_digest(
+            &self,
+            _i: &Identity,
+            _d: &[u8],
+            _c: &str,
+        ) -> io::Result<([u8; 32], [u8; 32])> {
             Ok(([0x11; 32], [0x22; 32]))
         }
         fn ecdh(&self, _i: &Identity, _p: &[u8], _c: &str) -> io::Result<Vec<u8>> {

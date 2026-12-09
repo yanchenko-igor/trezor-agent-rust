@@ -26,10 +26,9 @@ pub fn unescape(data: &[u8]) -> Vec<u8> {
     let mut i = 0;
     while i < data.len() {
         if data[i] == b'%' && i + 2 < data.len() {
-            if let Ok(v) = u8::from_str_radix(
-                std::str::from_utf8(&data[i + 1..i + 3]).unwrap_or(""),
-                16,
-            ) {
+            if let Ok(v) =
+                u8::from_str_radix(std::str::from_utf8(&data[i + 1..i + 3]).unwrap_or(""), 16)
+            {
                 out.push(v);
                 i += 3;
                 continue;

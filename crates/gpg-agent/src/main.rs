@@ -169,14 +169,14 @@ fn handle_connection<D: GpgDevice>(stream: UnixStream, mut handler: Handler<D>) 
 
 fn main() {
     let args = Args::parse();
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or(match args.verbose {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+        match args.verbose {
             0 => "warn",
             1 => "info",
             2 => "debug",
             _ => "trace",
-        }),
-    )
+        },
+    ))
     .init();
 
     if let Err(e) = run(args) {
@@ -193,14 +193,12 @@ fn run(args: Args) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "GNUPGHOME not set"))?;
 
     let export = export_keys(&homedir)?;
-    let blocks = parse_export(&export)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let blocks =
+        parse_export(&export).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     log::info!("parsed {} key blocks from {homedir}", blocks.len());
 
     let version = gpg_version(&homedir);
-    let device = Arc::new(
-        Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?,
-    );
+    let device = Arc::new(Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?);
     device
         .probe()
         .map_err(|e| io::Error::other(format!("device: {e}")))?;
