@@ -75,6 +75,33 @@ The Rust agent discovers keys by exporting all public keys from `GNUPGHOME`
 and mapping each keygrip back to its user ID, so any key created by the Python
 tool (or imported) is served automatically.
 
+### The creation timestamp matters
+
+The GPG key's **creation timestamp** is part of the signed key material: it is
+hashed into the key fingerprint and keygrip. Two keys derived from the same
+user ID but with different timestamps are *different keys* (different
+fingerprint, different keygrip), even though the underlying device key is the
+same.
+
+This matters when you want to **recreate an existing key** (e.g. after losing
+the GPG home, or to reproduce a key on another machine). You must pass the
+original timestamp:
+
+```sh
+# recreate the exact same key: pass the original creation time (Unix epoch)
+trezor-gpg-agent init --time 1501200000 "Alice Example <alice@example.com>"
+```
+
+`--time` defaults to `0` (1970-01-01), which is what the existing keys in this
+setup use. **Record the timestamp when you create a key** — without it you
+cannot reproduce the same fingerprint later.
+
+To read the timestamp of an existing key:
+
+```sh
+GNUPGHOME=~/.gnupg/trezor gpg --list-keys --with-colons | awk -F: '/^pub/{print $6}'
+```
+
 ### Why not generate in Rust?
 
 Creating a GPG key means constructing OpenPGP packets (primary key, user ID,
