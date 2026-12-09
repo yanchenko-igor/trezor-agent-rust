@@ -63,10 +63,21 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      - name: Build package
+      - name: Build package from the checked-out tree
+        # Build from the working tree (not the release tag) so the package
+        # job validates the current commit. The PKGBUILD's `source` is
+        # overridden to a local tarball of the checkout.
         run: |
           useradd -m builder
           chown -R builder:builder .
+          pkgver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          pkgname=trezor-agent-rust
+          tar czf "/tmp/$pkgname-$pkgver.tar.gz" \
+            --exclude=target --exclude=.git \
+            --transform "s,^\.,$pkgname-$pkgver," .
+          cp "/tmp/$pkgname-$pkgver.tar.gz" .
+          sed -i "s|^source=.*|source=(\"$pkgname-$pkgver.tar.gz\")|" PKGBUILD
+          sed -i "s|^sha256sums=.*|sha256sums=('SKIP')|" PKGBUILD
           su builder -c 'makepkg -f --nodeps'
 
       - name: Inspect package
