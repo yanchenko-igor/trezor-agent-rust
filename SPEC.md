@@ -284,8 +284,10 @@ gpg://Igor                        -> 8000000d bde33aba cf4a28b9 f01d81d6 87febff
 - **The 32 bytes passed are the final digest; the device signs them directly (verified via `Prehashed(SHA256)` verification).**
 
 ### 13.5 Session management
-- One cached session per agent process (the Python `Trezor._session` class attribute). Reconnecting per request would force a passphrase re-entry on every operation — unacceptable.
-- After on-device passphrase entry the device caches the unlocked session for a short window; the agent should keep one long-lived session and let the device time it out.
+- The device caches the passphrase-derived session for a short window after on-device entry, so reconnecting per operation does not re-prompt on every call (verified against the device).
+- The Rust `trezor-client` transport (rusb) claims the HID interface exclusively while a handle is open, so the agent opens the device **per operation** and drops it immediately (see §7.1). This lets the SSH and GPG agents coexist, which a long-lived handle would prevent.
+- Within one process, a mutex serializes operations so concurrent agent connections don't race for the device.
+- (The Python `hidapi` transport allowed a long-lived cached session; the Rust transport cannot, for the reason above.)
 
 ## 14. Verification evidence (performed against this machine's device)
 

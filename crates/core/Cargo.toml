@@ -19,3 +19,4 @@ protobuf.workspace = true
 [dev-dependencies]
 hex.workspace = true
 ed25519-dalek.workspace = true
+p256.workspace = true

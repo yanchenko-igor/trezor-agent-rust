@@ -29,6 +29,10 @@ struct Args {
     #[arg(long)]
     homedir: Option<String>,
 
+    /// Unix socket path to listen on (defaults to `gpgconf --list-dirs agent-socket`).
+    #[arg(long)]
+    sock_path: Option<String>,
+
     #[command(subcommand)]
     command: Option<Command_>,
 }
@@ -172,17 +176,36 @@ fn handle_connection<D: GpgDevice>(stream: UnixStream, mut handler: Handler<D>) 
                 writer.write_all(b"\n")?;
             }
             writer.flush()?;
-            // Read the D line and END.
-            let mut ct = Vec::new();
-            reader.read_until(b'\n', &mut ct)?;
-            let mut end = Vec::new();
-            reader.read_until(b'\n', &mut end)?;
-            let ct = ct.strip_suffix(b"\n").unwrap_or(&ct);
-            for resp in handler.finish_pkdecrypt(ct) {
-                writer.write_all(&resp)?;
-                writer.write_all(b"\n")?;
+            // Read lines until END or CAN. The ciphertext is the D line.
+            let mut ct: Option<Vec<u8>> = None;
+            loop {
+                let mut line = Vec::new();
+                let n = reader.read_until(b'\n', &mut line)?;
+                if n == 0 {
+                    return Ok(());
+                }
+                let line = line.strip_suffix(b"\n").unwrap_or(&line);
+                if line == b"END" {
+                    break;
+                }
+                if line == b"CAN" {
+                    // Client cancelled; reply with an error and continue.
+                    writer.write_all(b"ERR 1 cancelled\n")?;
+                    writer.flush()?;
+                    ct = None;
+                    break;
+                }
+                if let Some(rest) = line.strip_prefix(b"D ") {
+                    ct = Some(rest.to_vec());
+                }
             }
-            writer.flush()?;
+            if let Some(ct) = ct {
+                for resp in handler.finish_pkdecrypt(&ct) {
+                    writer.write_all(&resp)?;
+                    writer.write_all(b"\n")?;
+                }
+                writer.flush()?;
+            }
             continue;
         }
 
@@ -441,7 +464,10 @@ fn run_agent(args: Args) -> io::Result<()> {
         .map_err(|e| io::Error::other(format!("device: {e}")))?;
     let keymap = KeyMap::new(blocks);
 
-    let sock_path = agent_socket_path(&homedir)?;
+    let sock_path = match args.sock_path {
+        Some(p) => trezor_core::path::expand_home(&p),
+        None => agent_socket_path(&homedir)?,
+    };
     let sock_path = Path::new(&sock_path);
     let listener = trezor_core::socket::bind_secure(sock_path)?;
     log::info!("listening on {}", sock_path.display());

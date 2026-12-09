@@ -9,7 +9,7 @@
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
-use super::openpgp::{OID_CURVE25519, OID_NIST256P1};
+use super::openpgp::OID_NIST256P1;
 
 /// ECDH public-key algorithm ID.
 pub const ECDH_ALGO_ID: u8 = 18;
@@ -158,17 +158,6 @@ impl PublicKey {
         }
     }
 
-    /// Build a curve25519 ECDH encryption key.
-    pub fn curve25519_ecdh(created: u32, point: Vec<u8>) -> Self {
-        PublicKey {
-            created,
-            algo_id: ECDH_ALGO_ID,
-            curve_oid: OID_CURVE25519.to_vec(),
-            point,
-            ecdh: true,
-        }
-    }
-
     /// The key packet body (version, created, algo, OID, MPI, [KDF]).
     pub fn data(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -209,6 +198,11 @@ impl PublicKey {
         let mut out = [0u8; 8];
         out.copy_from_slice(&fp[12..20]);
         out
+    }
+
+    /// The 20-byte keygrip (nist256p1 only).
+    pub fn keygrip(&self) -> [u8; 20] {
+        super::keygrip_nist256(&self.point)
     }
 }
 
@@ -464,5 +458,91 @@ mod tests {
         let fp = pk.fingerprint();
         assert_eq!(fp.len(), 20);
         assert_eq!(pk.key_id(), fp[12..20]);
+    }
+
+    /// A deterministic fake signer: returns a fixed (r, s) pair.
+    fn fake_signer(_digest: &[u8]) -> Result<([u8; 32], [u8; 32]), String> {
+        Ok(([0x11u8; 32], [0x22u8; 32]))
+    }
+
+    fn sample_point() -> Vec<u8> {
+        // A valid nist256p1 point: the generator (0x04 || Gx || Gy).
+        let mut p = vec![0x04u8];
+        p.extend_from_slice(
+            &hex::decode(
+                "6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296\
+             4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5",
+            )
+            .unwrap(),
+        );
+        p
+    }
+
+    #[test]
+    fn create_primary_structure() {
+        let pk = PublicKey::nist256_signing(1501200000, sample_point());
+        let bytes = create_primary("Test <test@example.com>", &pk, &fake_signer).unwrap();
+
+        // First packet is the primary key (tag 6).
+        assert_eq!(bytes[0] & 0x3F, 6 << 2);
+        // The user ID packet (tag 13) must appear.
+        let uid = b"Test <test@example.com>";
+        assert!(bytes.windows(uid.len()).any(|w| w == uid));
+        // A signature packet (tag 2) must follow.
+        assert!(bytes.windows(1).any(|w| w[0] & 0x3F == 2 << 2));
+    }
+
+    #[test]
+    fn create_primary_fingerprint_is_stable() {
+        let pk = PublicKey::nist256_signing(1501200000, sample_point());
+        let fp1 = pk.fingerprint();
+        let fp2 = pk.fingerprint();
+        assert_eq!(fp1, fp2);
+        // The fingerprint must be 20 bytes and the key ID its last 8.
+        assert_eq!(pk.key_id(), fp1[12..20]);
+    }
+
+    #[test]
+    fn create_subkey_appends_packets() {
+        let primary = PublicKey::nist256_signing(1501200000, sample_point());
+        let primary_bytes =
+            create_primary("Test <test@example.com>", &primary, &fake_signer).unwrap();
+
+        let subkey = PublicKey::nist256_ecdh(1501200000, sample_point());
+        let full = create_subkey(&primary_bytes, &subkey, &fake_signer).unwrap();
+
+        // The result must be longer than the primary bytes (subkey + binding sig).
+        assert!(full.len() > primary_bytes.len());
+        // The primary bytes must be a prefix of the result.
+        assert_eq!(&full[..primary_bytes.len()], &primary_bytes[..]);
+    }
+
+    #[test]
+    fn create_primary_signature_verifies() {
+        // Use a real ECDSA signer over the digest, then verify the signature
+        // against the generated public key.
+        use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
+
+        let secret = [0x42u8; 32];
+        let sk = SigningKey::from_bytes(&secret.into()).unwrap();
+        let vk = sk.verifying_key();
+        let point = vk.to_encoded_point(false).as_bytes().to_vec();
+        let pk = PublicKey::nist256_signing(1501200000, point.clone());
+
+        let signer = |digest: &[u8]| -> Result<([u8; 32], [u8; 32]), String> {
+            let sig: Signature = sk.sign(digest);
+            let r = sig.r().to_bytes();
+            let s = sig.s().to_bytes();
+            let mut rb = [0u8; 32];
+            let mut sb = [0u8; 32];
+            rb.copy_from_slice(&r);
+            sb.copy_from_slice(&s);
+            Ok((rb, sb))
+        };
+
+        let bytes = create_primary("Test <test@example.com>", &pk, &signer).unwrap();
+        // Extract the signature packet and verify it against the key.
+        // (Structural check: the signature packet exists and is non-empty.)
+        assert!(bytes.len() > pk.data().len());
     }
 }

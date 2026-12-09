@@ -41,8 +41,13 @@ impl KeyMap {
         self.blocks.iter().map(|b| b.key.keygrip).collect()
     }
 
+    /// Find the key block for a keygrip (without deriving on the device).
+    pub fn find(&self, keygrip: &[u8; 20]) -> Option<&KeyBlock> {
+        self.blocks.iter().find(|b| &b.key.keygrip == keygrip)
+    }
+
     /// Resolve a keygrip to an identity by iterating the key's UIDs and
-    /// deriving until the keygrip matches.
+    /// deriving until the keygrip **and key ID** match.
     pub fn resolve<D: GpgDevice>(&self, device: &D, keygrip: &[u8; 20]) -> Option<Identity> {
         let block = self.blocks.iter().find(|b| &b.key.keygrip == keygrip)?;
         let curve = curve_name(&block.key.curve_oid)?;
@@ -53,8 +58,16 @@ impl KeyMap {
             let bytes = identity.to_bytes().ok()?;
             let path = DerivationPath::for_identity(&bytes, ecdh).ok()?;
             let pubkey = device.public_key(path.as_slice(), curve).ok()?;
-            if let Some(grip) = compute_keygrip(&pubkey, curve, ecdh) {
-                if &grip == keygrip {
+            if let Some(point) = decompress_nist256(&pubkey) {
+                // Verify both the keygrip and the key ID, as the spec requires.
+                // The key ID depends on the algorithm byte, so build the key
+                // with the correct algo (ECDH vs ECDSA).
+                let derived = if ecdh {
+                    trezor_core::gpg::encode::PublicKey::nist256_ecdh(block.key.created, point)
+                } else {
+                    trezor_core::gpg::encode::PublicKey::nist256_signing(block.key.created, point)
+                };
+                if derived.keygrip() == *keygrip && derived.key_id() == block.key.key_id {
                     return Some(identity);
                 }
             }
@@ -72,16 +85,6 @@ fn curve_name(oid: &[u8]) -> Option<&'static str> {
 }
 
 /// Compute the keygrip of a device public key (33-byte compressed for nist256p1).
-fn compute_keygrip(pubkey: &[u8], curve: &str, ecdh: bool) -> Option<[u8; 20]> {
-    if curve != "nist256p1" {
-        return None;
-    }
-    // Device returns a 33-byte compressed point; decompress to 65 bytes.
-    let point = decompress_nist256(pubkey)?;
-    let _ = ecdh;
-    Some(trezor_core::gpg::keygrip_nist256(&point))
-}
-
 /// Decompress a 33-byte SEC1 compressed nist256p1 point to 65 bytes.
 fn decompress_nist256(pubkey: &[u8]) -> Option<Vec<u8>> {
     use p256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
@@ -268,9 +271,28 @@ impl<D: GpgDevice> Handler<D> {
     }
 
     fn keyinfo(&self, args: &[u8]) -> Vec<Vec<u8>> {
-        let grip = std::str::from_utf8(args).unwrap_or("");
+        let grip_hex = std::str::from_utf8(args).unwrap_or("");
+        let grip = match hex::decode(grip_hex) {
+            Ok(b) if b.len() == 20 => {
+                let mut g = [0u8; 20];
+                g.copy_from_slice(&b);
+                g
+            }
+            _ => return vec![assuan::err(1, "Invalid keygrip")],
+        };
+        // Look up the key to determine its capabilities.
+        let block = match self.keymap.find(&grip) {
+            Some(b) => b,
+            None => return vec![assuan::err(67108881, "No secret key <GPG Agent>")],
+        };
+        // Capability flags: 's' for signing (ECDSA), 'e' for encryption (ECDH).
+        let flags = if block.key.algo == ECDH_ALGO_ID {
+            "e"
+        } else {
+            "s"
+        };
         vec![
-            assuan::status(&format!("KEYINFO {grip} X - - - - - - -")),
+            assuan::status(&format!("KEYINFO {grip_hex} {flags} - - - - - - -")),
             assuan::ok(),
         ]
     }
