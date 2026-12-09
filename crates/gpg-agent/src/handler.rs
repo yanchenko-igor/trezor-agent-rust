@@ -29,11 +29,17 @@ pub trait GpgDevice {
 #[derive(Clone)]
 pub struct KeyMap {
     blocks: Vec<KeyBlock>,
+    /// Cache of resolved keygrip -> identity, shared across clones so each
+    /// keygrip is resolved on the device at most once per agent process.
+    resolved: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<[u8; 20], Identity>>>,
 }
 
 impl KeyMap {
     pub fn new(blocks: Vec<KeyBlock>) -> Self {
-        KeyMap { blocks }
+        KeyMap {
+            blocks,
+            resolved: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        }
     }
 
     /// All keygrips in the keyring (for `HAVEKEY --list=`).
@@ -49,7 +55,27 @@ impl KeyMap {
     /// Resolve a keygrip to an identity by iterating the key's UIDs and
     /// deriving until the keygrip **and key ID** match.
     pub fn resolve<D: GpgDevice>(&self, device: &D, keygrip: &[u8; 20]) -> Option<Identity> {
+        // Return a cached resolution if we have one (avoids a device open).
+        if let Ok(cache) = self.resolved.lock() {
+            if let Some(identity) = cache.get(keygrip) {
+                return Some(identity.clone());
+            }
+        }
+
         let block = self.blocks.iter().find(|b| &b.key.keygrip == keygrip)?;
+
+        // Fast path: a key with a single UID is unambiguous — no device call
+        // needed to pick the identity. This avoids an extra device open (and
+        // passphrase prompt) for the common case.
+        if block.user_ids.len() == 1 {
+            let identity = Identity::gpg(&block.user_ids[0].value);
+            if let Ok(mut cache) = self.resolved.lock() {
+                cache.insert(*keygrip, identity.clone());
+            }
+            return Some(identity);
+        }
+
+        // Multiple UIDs: derive on the device to find which one produced the key.
         let curve = curve_name(&block.key.curve_oid)?;
         let ecdh = block.key.algo == ECDH_ALGO_ID;
 
@@ -68,6 +94,9 @@ impl KeyMap {
                     trezor_core::gpg::encode::PublicKey::nist256_signing(block.key.created, point)
                 };
                 if derived.keygrip() == *keygrip && derived.key_id() == block.key.key_id {
+                    if let Ok(mut cache) = self.resolved.lock() {
+                        cache.insert(*keygrip, identity.clone());
+                    }
                     return Some(identity);
                 }
             }
@@ -369,6 +398,80 @@ mod tests {
     fn reset_ok() {
         let mut h = Handler::new(FakeDevice, empty_keymap(), "2.4.9".to_string());
         assert_eq!(h.handle_line(b"RESET"), vec![assuan::ok()]);
+    }
+
+    #[test]
+    fn resolve_is_cached_across_calls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // A device that counts public_key calls and returns a valid point.
+        struct CountingDevice {
+            calls: Arc<AtomicUsize>,
+        }
+        impl GpgDevice for CountingDevice {
+            fn public_key(&self, _path: &[u32], _curve: &str) -> io::Result<Vec<u8>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                // A valid compressed nist256p1 point (generator, compressed).
+                Ok(hex::decode(
+                    "036B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296",
+                )
+                .unwrap())
+            }
+            fn sign_digest(
+                &self,
+                _i: &Identity,
+                _d: &[u8],
+                _c: &str,
+            ) -> io::Result<([u8; 32], [u8; 32])> {
+                Ok(([0x11; 32], [0x22; 32]))
+            }
+            fn ecdh(&self, _i: &Identity, _p: &[u8], _c: &str) -> io::Result<Vec<u8>> {
+                Ok(vec![0x04; 65])
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let device = CountingDevice {
+            calls: calls.clone(),
+        };
+        // A keymap with one key whose keygrip matches the derived key.
+        let point = hex::decode(
+            "046B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296\
+             4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5",
+        )
+        .unwrap();
+        let pk = trezor_core::gpg::encode::PublicKey::nist256_signing(0, point);
+        let keymap = KeyMap::new(vec![KeyBlock {
+            key: KeyPacket {
+                is_primary: true,
+                created: 0,
+                algo: 19,
+                curve_oid: OID_NIST256P1.to_vec(),
+                keygrip: pk.keygrip(),
+                key_id: pk.key_id(),
+            },
+            user_ids: vec![UserId {
+                value: "Test <test@example.com>".to_string(),
+            }],
+        }]);
+
+        // First resolve: single-UID key uses the fast path, no device call.
+        let grip = pk.keygrip();
+        assert!(keymap.resolve(&device, &grip).is_some());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "single-UID resolve must not open the device"
+        );
+
+        // Second resolve is served from the cache: still no device call.
+        assert!(keymap.resolve(&device, &grip).is_some());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "second resolve must be cached"
+        );
     }
 
     #[test]
