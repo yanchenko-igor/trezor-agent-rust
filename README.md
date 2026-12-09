@@ -1,0 +1,62 @@
+# trezor-agent-rust
+
+Rust drop-in replacement for the Python `romanz/trezor-agent` SSH and GPG agents,
+backed by a Trezor hardware wallet.
+
+See [`SPEC.md`](SPEC.md) for the full specification. The derivation and protocol
+facts in the spec were verified against the real device and the on-disk keys.
+
+## Layout
+
+```
+crates/
+  core/        # device-independent: SLIP-0013, identity parsing, keygrips
+  ssh-agent/   # `trezor-agent` binary (OpenSSH agent protocol)
+  gpg-agent/   # `trezor-gpg-agent` binary (Assuan protocol)
+```
+
+## Status
+
+- **Derivation** (SLIP-0013, identity parsing, SSH `.pub` parsing, OpenPGP
+  keygrips) — verified against the reference Python implementation.
+- **Device layer** (`trezor-client` wrapper) — verified against the real
+  device: `get_public_key` matches the Python reference byte-for-byte, and
+  ed25519 signatures verify.
+- **SSH agent** (`trezor-agent`) — works end-to-end: `ssh-add -L` lists the
+  configured keys, and `ssh-keygen -Y sign` produces signatures that verify
+  against the public keys.
+- **GPG agent** (`trezor-gpg-agent`) — works end-to-end: `gpg --clearsign`
+  produces a valid nist256p1 signature through the device.
+
+Both agents are functional. Remaining: systemd socket-activation hardening,
+packaging (PKGBUILD), and acceptance testing against the restored units.
+
+## Usage
+
+```sh
+# SSH agent
+trezor-agent --foreground --sock-path /run/user/$UID/trezor-agent/S.ssh ~/.ssh/id_ed25519.pub
+SSH_AUTH_SOCK=/run/user/$UID/trezor-agent/S.ssh ssh-add -L
+
+# GPG agent
+GNUPGHOME=~/.gnupg/trezor trezor-gpg-agent -vv
+echo test | GNUPGHOME=~/.gnupg/trezor gpg --clearsign
+```
+
+## Device tests
+
+The device integration tests are ignored by default (they need hardware):
+
+```sh
+cargo test -p trezor-core --test device -- --ignored --test-threads=1
+```
+
+The device must be unlocked; if passphrase protection is on, enter the
+passphrase on the device when prompted.
+
+## Build & test
+
+```sh
+cargo build
+cargo test
+```

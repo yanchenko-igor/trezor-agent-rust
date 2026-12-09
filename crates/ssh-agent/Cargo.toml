@@ -1,0 +1,17 @@
+[package]
+name = "trezor-ssh-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "SSH agent for Trezor hardware wallet (drop-in replacement for trezor-agent)"
+
+[[bin]]
+name = "trezor-agent"
+path = "src/main.rs"
+
+[dependencies]
+trezor-core.workspace = true
+log.workspace = true
+env_logger.workspace = true
+clap.workspace = true
