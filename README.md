@@ -40,6 +40,9 @@ Both agents are functional. Packaging and systemd units are in `contrib/` and
 ## Usage
 
 ```sh
+# Create a new SSH identity (prints the .pub line)
+trezor-agent git@github.com > ~/.ssh/trezor-github.pub
+
 # SSH agent (pubkey files as args, or via TREZOR_SSH_PUBKEYS)
 trezor-agent --foreground --sock-path /run/user/$UID/trezor-agent/S.ssh ~/.ssh/trezor.pub
 SSH_AUTH_SOCK=/run/user/$UID/trezor-agent/S.ssh ssh-add -L
@@ -48,6 +51,9 @@ SSH_AUTH_SOCK=/run/user/$UID/trezor-agent/S.ssh ssh-add -L
 GNUPGHOME=~/.gnupg/trezor trezor-gpg-agent -vv
 echo test | GNUPGHOME=~/.gnupg/trezor gpg --clearsign
 ```
+
+See [`docs/IDENTITIES.md`](docs/IDENTITIES.md) for creating SSH and GPG
+identities.
 
 ## Device tests
 

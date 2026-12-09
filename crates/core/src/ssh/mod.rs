@@ -74,3 +74,52 @@ pub fn ed25519_blob(pubkey: &[u8; 32]) -> Vec<u8> {
     blob.extend_from_slice(pubkey);
     blob
 }
+
+/// Format a derived public key as a `.pub` line with the trezor-agent comment.
+///
+/// `raw` is the device's public key: 33 bytes for ed25519 (`\x00`/`\x01` prefix
+/// + 32-byte key). The output is `<key_type> <base64> <identity|curve>`.
+pub fn format_pubkey_line(raw: &[u8], identity: &Identity, curve: &str) -> Result<String, String> {
+    use base64::Engine;
+
+    let blob = match curve {
+        "ed25519" => {
+            if raw.len() != 33 {
+                return Err(format!("expected 33-byte ed25519 key, got {}", raw.len()));
+            }
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&raw[1..]);
+            ed25519_blob(&key)
+        }
+        other => return Err(format!("unsupported curve for export: {other}")),
+    };
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&blob);
+    Ok(format!("ssh-ed25519 {b64} <{identity}|{curve}>"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_pubkey_line_ed25519() {
+        // 33-byte device key: \x00 prefix + 32-byte key.
+        let mut raw = vec![0x00u8];
+        raw.extend_from_slice(&[0x11u8; 32]);
+        let id = Identity::parse("ssh://alice@example.com").unwrap();
+        let line = format_pubkey_line(&raw, &id, "ed25519").unwrap();
+        assert!(line.starts_with("ssh-ed25519 "));
+        assert!(line.ends_with("<ssh://alice@example.com|ed25519>"));
+        // The blob must round-trip through parse_pub_line.
+        let parsed = parse_pub_line(&line).unwrap();
+        assert_eq!(parsed.identity.to_string(), "ssh://alice@example.com");
+        assert_eq!(parsed.curve, "ed25519");
+    }
+
+    #[test]
+    fn format_pubkey_line_rejects_bad_length() {
+        let id = Identity::parse("ssh://alice@example.com").unwrap();
+        assert!(format_pubkey_line(&[0u8; 32], &id, "ed25519").is_err());
+    }
+}

@@ -36,4 +36,5 @@ package() {
 
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
     install -Dm644 SPEC.md "$pkgdir/usr/share/doc/$pkgname/SPEC.md"
+    install -Dm644 docs/IDENTITIES.md "$pkgdir/usr/share/doc/$pkgname/IDENTITIES.md"
 }

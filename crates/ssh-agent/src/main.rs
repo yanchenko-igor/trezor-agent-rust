@@ -27,8 +27,12 @@ struct Args {
     #[arg(long)]
     sock_path: Option<String>,
 
-    /// Public key files (e.g. ~/.ssh/id_ed25519.pub).
-    #[arg(value_name = "PUBKEY_FILE")]
+    /// ECDSA curve for new identities (default: ed25519).
+    #[arg(short = 'e', long, default_value = "ed25519")]
+    ecdsa_curve_name: String,
+
+    /// Public key files (serve mode) or identity strings (export mode).
+    #[arg(value_name = "PUBKEY_FILE_OR_IDENTITY")]
     pubkey_files: Vec<String>,
 }
 
@@ -106,6 +110,58 @@ fn main() {
 }
 
 fn run(args: Args) -> io::Result<()> {
+    if args.foreground {
+        run_server(args)
+    } else {
+        run_export(args)
+    }
+}
+
+/// Export mode: derive and print the public key for each identity argument.
+///
+/// Each positional argument is either a pubkey file (starts with `/` or
+/// `file:`) or an identity string (e.g. `git@github.com`). Identity strings
+/// are derived on the device and printed as `.pub` lines.
+fn run_export(args: Args) -> io::Result<()> {
+    if args.pubkey_files.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "export mode needs an identity (e.g. git@github.com) or a pubkey file",
+        ));
+    }
+
+    let device = Device::connect().map_err(|e| io::Error::other(format!("device: {e}")))?;
+    let mut out = io::stdout();
+
+    for arg in &args.pubkey_files {
+        if arg.starts_with('/') || arg.starts_with("file:") {
+            // Re-print the contents of an existing pubkey file.
+            let path = arg.strip_prefix("file:").unwrap_or(arg);
+            let contents = std::fs::read_to_string(trezor_core::path::expand_home(path))?;
+            out.write_all(contents.as_bytes())?;
+            continue;
+        }
+
+        // Identity string: derive the public key on the device.
+        let mut identity = Identity::parse(arg).map_err(|e| io::Error::other(e.to_string()))?;
+        identity.proto = Some("ssh".to_string());
+        let bytes = identity
+            .to_bytes()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let path = trezor_core::slip13::DerivationPath::for_identity(&bytes, false)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let raw = device
+            .get_public_key(path.as_slice(), &args.ecdsa_curve_name)
+            .map_err(|e| io::Error::other(format!("device: {e}")))?;
+        let line = trezor_core::ssh::format_pubkey_line(&raw, &identity, &args.ecdsa_curve_name)
+            .map_err(io::Error::other)?;
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+/// Serve mode: run the SSH agent on the socket.
+fn run_server(args: Args) -> io::Result<()> {
     let sock_path = args
         .sock_path
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--sock-path is required"))?;
