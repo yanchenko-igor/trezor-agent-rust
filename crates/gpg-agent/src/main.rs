@@ -37,7 +37,7 @@ struct Args {
     use_standard_socket: bool,
 
     /// GnuPG home directory (defaults to $GNUPGHOME).
-    #[arg(long)]
+    #[arg(long, global = true)]
     homedir: Option<String>,
 
     /// Unix socket path to listen on (defaults to `gpgconf --list-dirs agent-socket`).
@@ -63,10 +63,6 @@ enum Command_ {
         /// ECDSA curve for the signing key.
         #[arg(short = 'e', long, default_value = "nist256p1")]
         ecdsa_curve: String,
-
-        /// GPG home directory to create (defaults to ~/.gnupg/trezor).
-        #[arg(long)]
-        homedir: Option<String>,
     },
 }
 
@@ -269,8 +265,7 @@ fn run(args: Args) -> io::Result<()> {
             user_id,
             time,
             ecdsa_curve,
-            homedir,
-        }) => run_init(&user_id, time, &ecdsa_curve, homedir),
+        }) => run_init(&user_id, time, &ecdsa_curve, args.homedir),
         None => run_agent(args),
     }
 }
