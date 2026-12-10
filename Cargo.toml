@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 license = "MIT"
 rust-version = "1.85"
@@ -27,3 +27,4 @@ env_logger = "0.11"
 clap = { version = "4", features = ["derive"] }
 trezor-client = { version = "0.1", default-features = false, features = ["bitcoin"] }
 protobuf = "=3.7.2"
+libc = "0.2"

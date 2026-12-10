@@ -17,3 +17,4 @@ env_logger.workspace = true
 clap.workspace = true
 p256.workspace = true
 hex.workspace = true
+libc.workspace = true

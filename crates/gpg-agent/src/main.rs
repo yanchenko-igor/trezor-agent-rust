@@ -25,6 +25,17 @@ struct Args {
     #[arg(long)]
     foreground: bool,
 
+    /// Daemonize after the socket is ready. gpg passes this when it starts
+    /// the agent itself via `agent-program`.
+    #[arg(long)]
+    daemon: bool,
+
+    /// Accepted for compatibility with gpg, which passes it when starting an
+    /// agent. The socket path always comes from `gpgconf --list-dirs
+    /// agent-socket`, so the flag has no effect.
+    #[arg(long = "use-standard-socket")]
+    use_standard_socket: bool,
+
     /// GnuPG home directory (defaults to $GNUPGHOME).
     #[arg(long)]
     homedir: Option<String>,
@@ -464,6 +475,40 @@ fn import_ownertrust(homedir: &str, fingerprint: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Fork and let the parent exit, so the caller (gpg) sees a successful start
+/// while the child keeps serving. The listening socket is already bound, so
+/// the child inherits it and the parent can exit immediately.
+fn daemonize() -> io::Result<()> {
+    // SAFETY: fork() is called before any threads are spawned in this process.
+    // The child continues into the accept loop; the parent exits.
+    match unsafe { libc::fork() } {
+        -1 => Err(io::Error::last_os_error()),
+        0 => {
+            // Child: detach from the controlling terminal and redirect the
+            // standard streams to /dev/null. Without this the child keeps the
+            // inherited stdout/stderr pipe open, so the caller (gpg) blocks
+            // waiting for EOF even though the parent has exited.
+            unsafe {
+                libc::setsid();
+                let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+                if devnull >= 0 {
+                    libc::dup2(devnull, libc::STDIN_FILENO);
+                    libc::dup2(devnull, libc::STDOUT_FILENO);
+                    libc::dup2(devnull, libc::STDERR_FILENO);
+                    if devnull > libc::STDERR_FILENO {
+                        libc::close(devnull);
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => {
+            // Parent: the socket is bound, so gpg can connect now.
+            std::process::exit(0);
+        }
+    }
+}
+
 fn run_agent(args: Args) -> io::Result<()> {
     let homedir = args
         .homedir
@@ -494,6 +539,13 @@ fn run_agent(args: Args) -> io::Result<()> {
     let sock_path = Path::new(&sock_path);
     let listener = trezor_core::socket::bind_secure(sock_path)?;
     log::info!("listening on {}", sock_path.display());
+
+    // gpg starts the agent with `--daemon` and expects the parent to exit once
+    // the socket is ready, leaving the child serving. The socket is bound
+    // above, so forking here is safe: the child inherits the listener.
+    if args.daemon && !args.foreground {
+        daemonize()?;
+    }
 
     for stream in listener.incoming() {
         match stream {
