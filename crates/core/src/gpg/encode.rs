@@ -207,11 +207,11 @@ impl PublicKey {
 }
 
 /// A signer that signs a SHA-256 digest and returns `(r, s)`.
-pub type Signer<'a> = dyn Fn(&[u8]) -> Result<([u8; 32], [u8; 32]), String> + 'a;
+pub type Signer<'a> = dyn FnMut(&[u8]) -> Result<([u8; 32], [u8; 32]), String> + 'a;
 
 /// Build a signature packet (RFC 4880 §5.2).
 fn make_signature(
-    signer: &Signer<'_>,
+    signer: &mut Signer<'_>,
     data_to_sign: &[u8],
     public_algo: u8,
     sig_type: u8,
@@ -251,7 +251,7 @@ fn make_signature(
 pub fn create_primary(
     user_id: &str,
     pubkey: &PublicKey,
-    signer: &Signer<'_>,
+    signer: &mut Signer<'_>,
 ) -> Result<Vec<u8>, String> {
     let pubkey_packet = packet(6, &pubkey.data());
     let user_id_bytes = user_id.as_bytes();
@@ -295,7 +295,7 @@ pub fn create_primary(
 pub fn create_subkey(
     primary_bytes: &[u8],
     subkey: &PublicKey,
-    signer: &Signer<'_>,
+    signer: &mut Signer<'_>,
 ) -> Result<Vec<u8>, String> {
     // Parse the primary key packet to get its data_to_hash and key_id.
     let (primary_data_to_hash, primary_key_id, primary_algo) = parse_primary(primary_bytes)?;
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn create_primary_structure() {
         let pk = PublicKey::nist256_signing(1501200000, sample_point());
-        let bytes = create_primary("Test <test@example.com>", &pk, &fake_signer).unwrap();
+        let bytes = create_primary("Test <test@example.com>", &pk, &mut fake_signer).unwrap();
 
         // First packet is the primary key (tag 6).
         assert_eq!(bytes[0] & 0x3F, 6 << 2);
@@ -506,10 +506,10 @@ mod tests {
     fn create_subkey_appends_packets() {
         let primary = PublicKey::nist256_signing(1501200000, sample_point());
         let primary_bytes =
-            create_primary("Test <test@example.com>", &primary, &fake_signer).unwrap();
+            create_primary("Test <test@example.com>", &primary, &mut fake_signer).unwrap();
 
         let subkey = PublicKey::nist256_ecdh(1501200000, sample_point());
-        let full = create_subkey(&primary_bytes, &subkey, &fake_signer).unwrap();
+        let full = create_subkey(&primary_bytes, &subkey, &mut fake_signer).unwrap();
 
         // The result must be longer than the primary bytes (subkey + binding sig).
         assert!(full.len() > primary_bytes.len());
@@ -529,7 +529,7 @@ mod tests {
         let point = vk.to_encoded_point(false).as_bytes().to_vec();
         let pk = PublicKey::nist256_signing(1501200000, point.clone());
 
-        let signer = |digest: &[u8]| -> Result<([u8; 32], [u8; 32]), String> {
+        let mut signer = |digest: &[u8]| -> Result<([u8; 32], [u8; 32]), String> {
             let sig: Signature = sk.sign(digest);
             let r = sig.r().to_bytes();
             let s = sig.s().to_bytes();
@@ -540,7 +540,7 @@ mod tests {
             Ok((rb, sb))
         };
 
-        let bytes = create_primary("Test <test@example.com>", &pk, &signer).unwrap();
+        let bytes = create_primary("Test <test@example.com>", &pk, &mut signer).unwrap();
         // Extract the signature packet and verify it against the key.
         // (Structural check: the signature packet exists and is non-empty.)
         assert!(bytes.len() > pk.data().len());

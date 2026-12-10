@@ -42,6 +42,8 @@ pub enum DeviceError {
     BadSignatureLength(usize),
     #[error("device returned an unexpected public key length: {0}")]
     BadPublicKeyLength(usize),
+    #[error("{0}")]
+    Other(String),
 }
 
 /// A handle to the Trezor device.
@@ -72,6 +74,20 @@ impl Device {
         Ok(())
     }
 
+    /// Run a closure with a single open device session.
+    ///
+    /// All device operations inside the closure share one USB connection and
+    /// therefore one passphrase prompt. Use this for multi-step operations
+    /// (e.g. GPG key creation) that would otherwise open the device repeatedly.
+    pub fn with_session<T>(
+        &self,
+        f: impl FnOnce(&mut Trezor) -> Result<T, DeviceError>,
+    ) -> Result<T, DeviceError> {
+        let _guard = self.lock.lock().expect("device mutex poisoned");
+        let mut trezor = open()?;
+        f(&mut trezor)
+    }
+
     /// Get the public key for an identity at the given SLIP-0013 path.
     ///
     /// Returns the raw public key bytes as the device reports them (33 bytes
@@ -80,18 +96,7 @@ impl Device {
     pub fn get_public_key(&self, path: &[u32], curve: &str) -> Result<Vec<u8>, DeviceError> {
         let _guard = self.lock.lock().expect("device mutex poisoned");
         let mut trezor = open()?;
-
-        let mut req = GetPublicKey::new();
-        req.address_n = path.to_vec();
-        req.set_ecdsa_curve_name(curve.to_string());
-        req.set_show_display(false);
-
-        // Use `call` (not `call_raw`) so that passphrase/button requests are
-        // driven through `handle_interaction` (on-device passphrase entry).
-        let resp = trezor.call(req, Box::new(|_, m: PublicKey| Ok(m)))?;
-        let msg = handle_interaction(resp)?;
-        let node = msg.node.into_option().ok_or(DeviceError::NoPublicKey)?;
-        node.public_key.ok_or(DeviceError::NoPublicKey)
+        get_public_key_on(&mut trezor, path, curve)
     }
 
     /// Sign a digest with the identity's key on the device.
@@ -242,4 +247,39 @@ fn decompress_nist256(pubkey: &[u8]) -> Option<Vec<u8>> {
     } else {
         None
     }
+}
+
+/// Get a public key on an already-open device session.
+pub fn get_public_key_on(
+    trezor: &mut Trezor,
+    path: &[u32],
+    curve: &str,
+) -> Result<Vec<u8>, DeviceError> {
+    let mut req = GetPublicKey::new();
+    req.address_n = path.to_vec();
+    req.set_ecdsa_curve_name(curve.to_string());
+    req.set_show_display(false);
+
+    let resp = trezor.call(req, Box::new(|_, m: PublicKey| Ok(m)))?;
+    let msg = handle_interaction(resp)?;
+    let node = msg.node.into_option().ok_or(DeviceError::NoPublicKey)?;
+    node.public_key.ok_or(DeviceError::NoPublicKey)
+}
+
+/// Sign a digest on an already-open device session.
+///
+/// Returns the raw signature bytes with the leading `\x00` stripped.
+pub fn sign_identity_on(
+    trezor: &mut Trezor,
+    identity: &Identity,
+    digest: &[u8],
+    curve: &str,
+) -> Result<Vec<u8>, DeviceError> {
+    let proto = identity_to_proto(identity);
+    let resp = trezor.sign_identity(proto, digest.to_vec(), curve.to_string())?;
+    let sig = handle_interaction(resp)?;
+    if sig.len() != 65 || sig[0] != 0x00 {
+        return Err(DeviceError::BadSignatureLength(sig.len()));
+    }
+    Ok(sig[1..].to_vec())
 }

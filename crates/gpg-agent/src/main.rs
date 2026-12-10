@@ -319,44 +319,51 @@ fn run_init(
     let ecdh_path =
         DerivationPath::for_identity(&bytes, true).map_err(|e| io::Error::other(e.to_string()))?;
 
-    let sign_raw = device
-        .get_public_key(sign_path.as_slice(), "nist256p1")
+    // Do all four device operations (two key derivations + two signatures) in
+    // a single session, so the user is prompted for the passphrase once.
+    let (full_bytes, fingerprint) = device
+        .with_session(|trezor| {
+            let sign_raw =
+                trezor_core::device::get_public_key_on(trezor, sign_path.as_slice(), "nist256p1")?;
+            let ecdh_raw =
+                trezor_core::device::get_public_key_on(trezor, ecdh_path.as_slice(), "nist256p1")?;
+
+            let sign_point = decompress_nist256(&sign_raw).ok_or_else(|| {
+                trezor_core::device::DeviceError::Other("failed to decompress signing key".into())
+            })?;
+            let ecdh_point = decompress_nist256(&ecdh_raw).ok_or_else(|| {
+                trezor_core::device::DeviceError::Other(
+                    "failed to decompress encryption key".into(),
+                )
+            })?;
+
+            let primary = PublicKey::nist256_signing(time, sign_point);
+            let subkey = PublicKey::nist256_ecdh(time, ecdh_point);
+
+            let mut signer = |digest: &[u8]| -> Result<([u8; 32], [u8; 32]), String> {
+                let sig =
+                    trezor_core::device::sign_identity_on(trezor, &identity, digest, "nist256p1")
+                        .map_err(|e| e.to_string())?;
+                if sig.len() != 64 {
+                    return Err(format!("unexpected signature length: {}", sig.len()));
+                }
+                let mut r = [0u8; 32];
+                let mut s = [0u8; 32];
+                r.copy_from_slice(&sig[..32]);
+                s.copy_from_slice(&sig[32..]);
+                Ok((r, s))
+            };
+
+            let primary_bytes = encode::create_primary(user_id, &primary, &mut signer)
+                .map_err(trezor_core::device::DeviceError::Other)?;
+            let full_bytes = encode::create_subkey(&primary_bytes, &subkey, &mut signer)
+                .map_err(trezor_core::device::DeviceError::Other)?;
+            let fingerprint = hex::encode_upper(primary.fingerprint());
+            Ok((full_bytes, fingerprint))
+        })
         .map_err(|e| io::Error::other(format!("device: {e}")))?;
-    let ecdh_raw = device
-        .get_public_key(ecdh_path.as_slice(), "nist256p1")
-        .map_err(|e| io::Error::other(format!("device: {e}")))?;
 
-    // Decompress the 33-byte compressed points to 65-byte uncompressed.
-    let sign_point = decompress_nist256(&sign_raw)
-        .ok_or_else(|| io::Error::other("failed to decompress signing key"))?;
-    let ecdh_point = decompress_nist256(&ecdh_raw)
-        .ok_or_else(|| io::Error::other("failed to decompress encryption key"))?;
-
-    let primary = PublicKey::nist256_signing(time, sign_point);
-    let subkey = PublicKey::nist256_ecdh(time, ecdh_point);
-
-    // Signer: sign a SHA-256 digest on the device with the signing identity.
-    let signer = |digest: &[u8]| -> Result<([u8; 32], [u8; 32]), String> {
-        let sig = device
-            .sign_identity(&identity, digest, "nist256p1")
-            .map_err(|e| e.to_string())?;
-        if sig.len() != 64 {
-            return Err(format!("unexpected signature length: {}", sig.len()));
-        }
-        let mut r = [0u8; 32];
-        let mut s = [0u8; 32];
-        r.copy_from_slice(&sig[..32]);
-        s.copy_from_slice(&sig[32..]);
-        Ok((r, s))
-    };
-
-    let primary_bytes =
-        encode::create_primary(user_id, &primary, &signer).map_err(io::Error::other)?;
-    let full_bytes =
-        encode::create_subkey(&primary_bytes, &subkey, &signer).map_err(io::Error::other)?;
     let armored = encode::armor(&full_bytes, "PUBLIC KEY BLOCK");
-
-    let fingerprint = hex::encode_upper(primary.fingerprint());
 
     // Create the GPG home and import the key.
     std::fs::create_dir_all(&homedir)?;
